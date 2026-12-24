@@ -16,6 +16,8 @@ CREATE TABLE accounts (
   provider_id TEXT,
   imap_host TEXT NOT NULL, imap_port INTEGER NOT NULL, imap_security TEXT NOT NULL,
   smtp_host TEXT NOT NULL, smtp_port INTEGER NOT NULL, smtp_security TEXT NOT NULL,
+  imap_allow_invalid_cert INTEGER NOT NULL DEFAULT 0, -- certificat auto-signé accepté (ServerEndpoint.allowInvalidCert)
+  smtp_allow_invalid_cert INTEGER NOT NULL DEFAULT 0,
   username TEXT NOT NULL,
   auth_kind TEXT NOT NULL,
   secret_enc TEXT NOT NULL,              -- mot de passe chiffré AES-256-GCM
@@ -41,6 +43,7 @@ CREATE TABLE folders (
   uid_validity TEXT,
   uid_next INTEGER,
   highest_modseq TEXT,
+  total INTEGER NOT NULL DEFAULT 0,      -- nombre de messages côté serveur (EXISTS) à la dernière synchro
   last_sync_at TEXT,
   UNIQUE (account_id, path)
 );
@@ -109,6 +112,8 @@ CREATE TABLE messages (
   body_text TEXT,
   body_html TEXT,
   body_fetched INTEGER NOT NULL DEFAULT 0,
+  parts_json TEXT NOT NULL DEFAULT '{}', -- { text?, html? } : numéros des parties MIME du corps
+  preview_done INTEGER NOT NULL DEFAULT 0, -- aperçu texte déjà tenté en arrière-plan
   gm_msgid TEXT,
   gm_thrid TEXT,
   created_at TEXT NOT NULL,
@@ -119,6 +124,15 @@ CREATE INDEX messages_message_id ON messages (message_id);
 CREATE INDEX messages_folder_date ON messages (folder_id, date DESC);
 CREATE INDEX messages_date ON messages (date DESC);
 CREATE INDEX messages_norm_subject ON messages (norm_subject);
+CREATE INDEX messages_gm_thrid ON messages (account_id, gm_thrid);
+
+-- Identifiants cités par chaque message (In-Reply-To + References), pour retrouver les fils dans les deux sens.
+CREATE TABLE message_refs (
+  message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  ref TEXT NOT NULL,                     -- Message-ID cité, sans chevrons
+  PRIMARY KEY (message_id, ref)
+) WITHOUT ROWID;
+CREATE INDEX message_refs_ref ON message_refs (ref);
 
 -- Recherche plein texte (sujet, interlocuteurs, corps). rowid = messages.rowid.
 CREATE VIRTUAL TABLE messages_fts USING fts5 (subject, people, body, tokenize = 'unicode61 remove_diacritics 2');
@@ -189,9 +203,14 @@ CREATE TABLE drafts (
   error TEXT,
   origin TEXT NOT NULL DEFAULT 'local',  -- local | remote
   remote_message_id TEXT,                -- copie dans le dossier Brouillons du compte (messages.id)
+  in_reply_to TEXT,                      -- en-têtes de réponse (Message-ID sans chevrons)
+  refs_json TEXT NOT NULL DEFAULT '[]',
+  body_loaded INTEGER NOT NULL DEFAULT 1, -- 0 : brouillon distant dont le corps n'a pas encore été récupéré
   updated_at TEXT NOT NULL,
   created_at TEXT NOT NULL
 );
+
+CREATE INDEX drafts_conversation ON drafts (conversation_id);
 
 CREATE TABLE draft_attachments (
   id TEXT PRIMARY KEY,
