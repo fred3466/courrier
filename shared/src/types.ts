@@ -51,6 +51,8 @@ export interface ServerEndpoint {
   host: string;
   port: number;
   security: Security;
+  /** Accepter un certificat non reconnu (serveur personnel auto-signé). Faux par défaut. */
+  allowInvalidCert?: boolean;
 }
 
 export type AccountState = 'idle' | 'syncing' | 'error' | 'auth-error' | 'offline' | 'disabled';
