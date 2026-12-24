@@ -52,7 +52,7 @@ Les mots de passe se saisissent uniquement dans l'application, jamais dans une c
 | 7 | Intégration, tests de bout en bout, revue indépendante | À faire |
 | — | Installation sur le serveur HP, essai sur les vrais comptes | À faire avec Fred |
 
-Le code des phases 2 et 4 n'est **pas encore sur GitHub** : il se trouve dans l'espace de travail de la conversation d'origine et sera poussé une fois chaque phase testée.
+Le code inachevé des phases 2 et 4 est sauvegardé sur la branche `wip/phases-2-4` : **ni testé ni relu**, à ne pas fusionner dans `main` en l'état. Pour reprendre ailleurs, partir de cette branche, puis `npm install` dans `server/` et `web/`.
 
 ## 5. Où lire la suite
 
