@@ -1,11 +1,12 @@
 /** Listes à plat unifiées et lecture d'un message. */
 import fs from 'node:fs';
-import { type Address, type Id, type MessageDetail, type MessageSummary, type Page } from '@courrier/shared';
+import { foldText, type Address, type Id, type MessageDetail, type MessageSummary, type Page } from '@courrier/shared';
 import type { AppContext } from '../context';
 import { prep } from '../db/index';
 import { attachmentsOf, MESSAGE_LIST_COLUMNS, toMessageSummary, type MessageListRow, type MessageRow } from '../db/rows';
 import { ApiError, invalid, notFound } from '../errors';
 import { loadMessageLabels } from '../organizer/labels';
+import { searchMessages } from '../organizer/search';
 import { clampLimit, decodeCursor, encodeCursor, errorMessage, parseJson } from '../util';
 import { htmlToText } from './mime';
 import { sanitizeMailHtml } from './sanitize';
@@ -36,18 +37,6 @@ const MAX_INLINE_IMAGE = 1024 * 1024;
 const MAX_INLINE_TOTAL = 5 * 1024 * 1024;
 
 export class MessageService {
-  /** Recherche à plat : identifiants de messages. Même remarque que `ConversationService.search`. */
-  search: (q: string) => Id[] = (q) => {
-    const like = `%${q.trim().replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
-    return (
-      prep(
-        this.ctx.db,
-        `SELECT id FROM messages WHERE subject LIKE @like ESCAPE '\\' OR from_name LIKE @like ESCAPE '\\' OR from_addr LIKE @like ESCAPE '\\'
-           OR to_json LIKE @like ESCAPE '\\' OR body_text LIKE @like ESCAPE '\\' ORDER BY date DESC LIMIT 5000`,
-      ).all({ like }) as Array<{ id: Id }>
-    ).map((r) => r.id);
-  };
-
   constructor(private readonly ctx: AppContext) {}
 
   listRow(id: Id): MessageListRow | undefined {
@@ -78,7 +67,7 @@ export class MessageService {
     }
     if (query.q?.trim()) {
       where.push('m.id IN (SELECT value FROM json_each(?))');
-      params.push(JSON.stringify(this.search(query.q)));
+      params.push(JSON.stringify(searchMessages(db, query.q)));
     }
     const cur = decodeCursor<{ d: string; i: string }>(query.cursor);
     // Le total n'est compté qu'à la première page.
@@ -103,11 +92,15 @@ export class MessageService {
 
   /** Brouillons locaux et distants, vus comme des messages ; `id` est celui du brouillon (à ouvrir par /drafts/:id). */
   private listDrafts(query: MessageListQuery, limit: number): Page<MessageSummary> {
-    const q = query.q?.trim().toLowerCase();
+    const words = foldText(query.q ?? '').split(' ').filter(Boolean);
     const all = this.ctx.drafts
       .list()
       .filter((d) => !query.accountId || d.accountId === query.accountId)
-      .filter((d) => !q || `${d.subject} ${d.bodyText} ${d.to.map((a) => `${a.name ?? ''} ${a.address}`).join(' ')}`.toLowerCase().includes(q));
+      .filter((d) => {
+        if (!query.q?.trim()) return true;
+        const text = foldText(`${d.subject} ${d.bodyText} ${d.to.map((a) => `${a.name ?? ''} ${a.address}`).join(' ')}`);
+        return words.length > 0 && words.every((w) => text.includes(w));
+      });
     const start = Math.max(0, decodeCursor<{ n: number }>(query.cursor)?.n ?? 0);
     const items = all.slice(start, start + limit).map((d) => this.ctx.drafts.asMessage(d));
     return { items, nextCursor: start + limit < all.length ? encodeCursor({ n: start + limit }) : null, total: all.length };

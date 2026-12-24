@@ -20,6 +20,12 @@ export interface Tuning {
   connectTimeoutMs: number;
   /** Regroupe les événements « overview ». */
   overviewThrottleMs: number;
+  /** Appels sortants (webhooks, actions externes) : délai maximal d'une requête. */
+  webhookTimeoutMs: number;
+  /** Attentes avant les 2e et 3e essais d'un webhook. */
+  webhookRetryDelaysMs: number[];
+  /** Attente avant de retenter une action de règle (lu, archivé) refusée par le serveur de courrier. */
+  ruleActionRetryMs: number;
 }
 
 export const DEFAULT_TUNING: Tuning = {
@@ -32,6 +38,9 @@ export const DEFAULT_TUNING: Tuning = {
   actionWaitMs: 12_000,
   connectTimeoutMs: 20_000,
   overviewThrottleMs: 400,
+  webhookTimeoutMs: 10_000,
+  webhookRetryDelaysMs: [10_000, 60_000],
+  ruleActionRetryMs: 30_000,
 };
 
 export interface Config {

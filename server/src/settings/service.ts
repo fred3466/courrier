@@ -42,6 +42,14 @@ function isNumberIn(v: unknown, min: number, max: number): boolean {
   return typeof v === 'number' && Number.isFinite(v) && v >= min && v <= max;
 }
 
+const HHMM = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+
+function isPolicy(p: unknown): boolean {
+  if (!p || typeof p !== 'object') return false;
+  const o = p as Record<string, unknown>;
+  return ['enabled', 'sound', 'persistent', 'bypassQuietHours'].every((k) => typeof o[k] === 'boolean') && ['low', 'normal', 'high'].includes(o.urgency as string);
+}
+
 function validate(s: Settings): void {
   const errors: string[] = [];
   if (!isNumberIn(s.display.fontScale, 0.5, 2)) errors.push("Échelle du texte invalide.");
@@ -55,6 +63,10 @@ function validate(s: Settings): void {
   if (!Array.isArray(s.notifications.byPriority) || s.notifications.byPriority.length !== 5) {
     errors.push('Les politiques de notification doivent couvrir les 5 priorités.');
   }
+  else if (!s.notifications.byPriority.every(isPolicy)) errors.push('Politique de notification invalide.');
+  const quiet = s.notifications.quietHours;
+  if (typeof quiet?.enabled !== 'boolean' || !HHMM.test(quiet.start) || !HHMM.test(quiet.end)) errors.push('Heures de silence invalides (format HH:MM).');
+  if (typeof s.notifications.onlyInbox !== 'boolean') errors.push('Réglage « réception seulement » invalide.');
   if (!isNumberIn(s.sync.pollMinutes, 1, 24 * 60)) errors.push('Intervalle de relève invalide.');
   if (!isNumberIn(s.sync.defaultSyncDays, 0, 36500)) errors.push("Profondeur d'historique invalide.");
   if (errors.length) throw invalid(errors.join(' '), errors);

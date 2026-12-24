@@ -7,7 +7,6 @@ import {
   type Address,
   type ConversationDetail,
   type ConversationSummary,
-  type ExternalLink,
   type Id,
   type Page,
   type Priority,
@@ -20,6 +19,9 @@ import { invalid, notFound } from '../errors';
 import { asObject, optBool, optColor, optEnum, optInt, optString } from '../http/validate';
 import { clampLimit, decodeCursor, encodeCursor, parseJson } from '../util';
 import { visibleMessages } from './aggregates';
+import { loadLinks } from '../interop/link-rows';
+import { notePriorityChoice } from './origins';
+import { searchConversations } from './search';
 import { loadConversationLabels, loadLabelInfos, loadMessageLabels, type LabelInfo } from './labels';
 
 export interface ConversationListQuery {
@@ -49,29 +51,9 @@ const CANDIDATE_CAP = 2000;
 
 const SORTS: readonly SortMode[] = ['heat', 'date', 'priority'];
 
-function escapeLike(s: string): string {
-  return s.replace(/[\\%_]/g, (c) => `\\${c}`);
-}
-
 export class ConversationService {
-  /** Remplaçable par le module Libellés (chaleur complète des libellés en couleur automatique). */
+  /** Couleur et priorité des libellés ; `LabelService` y substitue le calcul complet, chaleur comprise. */
   labelInfos: (now: number) => Map<Id, LabelInfo> = (now) => loadLabelInfos(this.ctx.db, this.ctx.settings.get().heat, now);
-
-  /**
-   * Recherche : renvoie les identifiants des conversations correspondantes.
-   * Repli simple (sous-chaîne) en attendant l'index plein texte, qui n'aura qu'à remplacer cette fonction.
-   */
-  search: (q: string) => Id[] = (q) => {
-    const like = `%${escapeLike(q.trim())}%`;
-    return (
-      prep(
-        this.ctx.db,
-        `SELECT DISTINCT conversation_id AS id FROM messages WHERE conversation_id IS NOT NULL AND
-           (subject LIKE @like ESCAPE '\\' OR from_name LIKE @like ESCAPE '\\' OR from_addr LIKE @like ESCAPE '\\'
-            OR to_json LIKE @like ESCAPE '\\' OR body_text LIKE @like ESCAPE '\\') LIMIT 5000`,
-      ).all({ like }) as Array<{ id: Id }>
-    ).map((r) => r.id);
-  };
 
   constructor(private readonly ctx: AppContext) {}
 
@@ -186,7 +168,7 @@ export class ConversationService {
     }
     if (query.q?.trim()) {
       where.push('c.id IN (SELECT value FROM json_each(?))');
-      params.push(JSON.stringify(this.search(query.q)));
+      params.push(JSON.stringify(searchConversations(db, query.q, query.view)));
     }
     const sort = (query.sort ?? this.ctx.settings.get().display.defaultSort) as SortMode;
     if (!SORTS.includes(sort)) throw invalid('Tri inconnu.');
@@ -249,30 +231,19 @@ export class ConversationService {
     const { db } = this.ctx;
     const { visible } = visibleMessages(this.messageRows(id));
     const labels = loadMessageLabels(db, visible.map((m) => m.id));
-    const links = prep(db, 'SELECT * FROM external_links WHERE conversation_id = ? ORDER BY created_at').all(id) as Array<{
-      id: Id; conversation_id: Id; app: string; kind: string; external_id: string; title: string | null; url: string | null; created_at: string;
-    }>;
+    const links = loadLinks(db, id);
+    // Règles qui alimentent cette conversation, ou y ont posé un libellé encore présent.
     const rules = prep(
       db,
-      `SELECT rule_id AS id FROM conversation_labels WHERE conversation_id = @id AND rule_id IS NOT NULL
-       UNION SELECT ml.rule_id FROM message_labels ml JOIN messages m ON m.id = ml.message_id WHERE m.conversation_id = @id AND ml.rule_id IS NOT NULL
-       UNION SELECT id FROM rules WHERE json_extract(target_json, '$.conversationId') = @id`,
-    ).all({ id }) as Array<{ id: Id }>;
+      `SELECT DISTINCT r.id FROM rules r LEFT JOIN rule_matches rm ON rm.rule_id = r.id LEFT JOIN messages m ON m.id = rm.message_id
+       WHERE json_extract(r.target_json, '$.conversationId') = @id
+          OR (m.conversation_id = @id AND json_extract(r.target_json, '$.labelId') IN (SELECT value FROM json_each(@labels)))
+       ORDER BY r.position`,
+    ).all({ id, labels: JSON.stringify(summary.labelIds) }) as Array<{ id: Id }>;
     return {
       ...summary,
       messages: visible.map((m) => toMessageSummary(m, labels.get(m.id) ?? [])),
-      links: links.map(
-        (l): ExternalLink => ({
-          id: l.id,
-          conversationId: l.conversation_id,
-          app: l.app,
-          kind: l.kind,
-          externalId: l.external_id,
-          ...(l.title ? { title: l.title } : {}),
-          ...(l.url ? { url: l.url } : {}),
-          createdAt: l.created_at,
-        }),
-      ),
+      links,
       ruleIds: rules.map((r) => r.id),
     };
   }
@@ -291,23 +262,24 @@ export class ConversationService {
       if (o.colorMode !== undefined) throw invalid('Choisissez une couleur.');
       colorMode = 'inherit';
     }
-    prep(
-      this.ctx.db,
-      'UPDATE conversations SET custom_title = ?, priority = ?, color_mode = ?, color = ?, pinned = ?, muted = ? WHERE id = ?',
-    ).run(
-      'title' in o ? title || null : row.custom_title,
-      'priority' in o ? (priority ?? null) : row.priority,
-      colorMode,
-      nextColor,
-      +(optBool(o, 'pinned', 'épinglée') ?? !!row.pinned),
-      +(optBool(o, 'muted', 'sourdine') ?? !!row.muted),
-      id,
-    );
+    this.ctx.journal.mutate([id], (touched) => {
+      prep(
+        this.ctx.db,
+        'UPDATE conversations SET custom_title = ?, priority = ?, color_mode = ?, color = ?, pinned = ?, muted = ? WHERE id = ?',
+      ).run(
+        'title' in o ? title || null : row.custom_title,
+        'priority' in o ? (priority ?? null) : row.priority,
+        colorMode,
+        nextColor,
+        +(optBool(o, 'pinned', 'épinglée') ?? !!row.pinned),
+        +(optBool(o, 'muted', 'sourdine') ?? !!row.muted),
+        id,
+      );
+      if ('priority' in o) notePriorityChoice(this.ctx.db, id, (priority ?? null) as Priority | null);
+      touched.updated.add(id);
+    });
     const summary = this.summary(id);
     if (!summary) throw notFound('Conversation');
-    this.ctx.bus.publish({ type: 'conversation.updated', conversation: summary });
-    const after = this.row(id);
-    if (after.priority !== row.priority) this.ctx.bus.emitInternal({ type: 'conversation.priority_changed', id });
     return summary;
   }
 }

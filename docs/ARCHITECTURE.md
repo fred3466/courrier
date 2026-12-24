@@ -74,7 +74,7 @@ Regroupe **plusieurs conversations** (et, au besoin, des messages isolés). Repr
 - ajout **automatique** par règles ; le libellé s'alimente seul à chaque courrier reçu ;
 - chaque libellé porte une **priorité**, une **couleur** (choisie ou automatique) et, en option, une politique de notification propre.
 
-Les libellés effectifs d'une conversation = ceux posés sur elle + ceux posés sur ses messages. On garde la trace de l'origine (`manual` ou `rule` + identifiant de règle) : supprimer une règle retire ce qu'elle seule avait posé, jamais un ajout manuel.
+Les libellés effectifs d'une conversation = ceux posés sur elle + ceux posés sur ses messages. On garde la trace de l'origine (`manual` ou `rule` + identifiant de règle) : supprimer une règle retire ce qu'elle seule avait posé, jamais un ajout manuel. À l'inverse, un libellé de règle retiré à la main est **refusé** : aucune règle ne le repose sur cette conversation, jusqu'à un ajout manuel.
 
 ### 4.4 Règle
 Conditions (`RuleConditions`) : interlocuteurs (adresses, domaines, jokers ; champs de/à/cc ; l'un ou tous), sujet (contient, égal, **variante**, expression régulière), corps, comptes, pièce jointe ; combinaison `all` / `any`.
@@ -123,7 +123,7 @@ La chaleur dépend de l'heure : elle est **calculée à la lecture**, à partir 
 
 À l'ingestion d'un message non verrouillé :
 
-1. règle de cible `conversation` correspondante ⇒ cette conversation ;
+1. règle de cible `conversation` correspondante ⇒ cette conversation (sauf réponse à un message regroupé à la main : elle le suit) ;
 2. sinon, un message déjà connu partage son `Message-ID` (autre copie) ⇒ même conversation ;
 3. sinon, un message connu est cité dans `In-Reply-To` / `References`, ou le cite ⇒ sa conversation (si plusieurs, fusion vers la plus ancienne) ;
 4. sinon (Gmail) même `X-GM-THRID` dans le même compte ⇒ même conversation ;
@@ -161,7 +161,8 @@ Agrégats stockés par conversation : nombre de messages, non-lus, dernier messa
 - Requêtes de modification par cookie : en-tête `X-Requested-With: courrier` exigé (anti-CSRF).
 - Identifiants des comptes : AES-256-GCM, clé maîtresse `COURRIER_SECRET` ou fichier `data/secret.key` (créé au premier lancement, droits 600). Jamais renvoyés par l'API, jamais journalisés.
 - HTML des courriers : assaini côté serveur (scripts, gestionnaires, formulaires, objets, `javascript:` retirés), images distantes bloquées par défaut, liens `target=_blank rel=noopener noreferrer` ; affiché côté client dans un `iframe` `sandbox` sans scripts.
-- Jetons d'API : stockés hachés (SHA-256), portées `read` / `write`. Webhooks signés (HMAC-SHA256, en-tête `X-Courrier-Signature`). Les URL de webhooks et d'actions sont saisies par l'utilisateur ; délai d'attente court, pas de suivi de redirections.
+- Jetons d'API : stockés hachés (SHA-256), portées `read` / `write` ; ils n'ouvrent ni les jetons, ni l'accès, ni la modification des comptes.
+- Expressions régulières de l'utilisateur : essayées à la saisie, exécutées avec un délai maximal (`vm`), règle désactivée après trois dépassements. Webhooks signés (HMAC-SHA256, en-tête `X-Courrier-Signature`). Les URL de webhooks et d'actions sont saisies par l'utilisateur ; délai d'attente court, pas de suivi de redirections.
 
 ## 11. Interopérabilité
 

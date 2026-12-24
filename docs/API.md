@@ -4,7 +4,7 @@ Base : `/api/v1`. Corps et réponses en JSON (UTF-8). Types : `shared/src/types.
 
 ## Généralités
 
-- **Authentification** : cookie de session `courrier_sid` (interface web) **ou** `Authorization: Bearer <jeton>` (autres logiciels). Portée `read` : requêtes `GET` ; portée `write` : tout le reste.
+- **Authentification** : cookie de session `courrier_sid` (interface web) **ou** `Authorization: Bearer <jeton>` (autres logiciels). Portée `read` : requêtes `GET` ; portée `write` : tout le reste, lecture comprise. Interdits aux jetons (403) : `/tokens`, `/auth/*`, et l'ajout, l'essai, la détection, la modification ou le retrait d'un compte.
 - **Anti-CSRF** : toute requête non `GET` authentifiée par cookie doit porter `X-Requested-With: courrier`.
 - **Erreurs** : statut HTTP + `{ "error": { "code": "...", "message": "…en français…" } }`. Codes usuels : `unauthorized` (401), `forbidden` (403), `not_found` (404), `invalid` (400), `conflict` (409), `upstream` (502, serveur de courrier), `rate_limited` (429).
 - **Pagination** : `?cursor=&limit=` (défaut 50, max 200) → `Page<T>` `{ items, nextCursor, total? }`.
@@ -62,7 +62,8 @@ Base : `/api/v1`. Corps et réponses en JSON (UTF-8). Types : `shared/src/types.
 
 - `view` : voir `ConversationView`. `inbox` = conversations ayant au moins un message en boîte de réception ; `sent` = conversations où l'utilisateur a écrit ; `label:<id>` = conversations du libellé.
 - `sort` : `heat` (défaut des réglages), `date`, `priority`. Épinglées toujours en tête.
-- `q` : recherche plein texte (sujet, interlocuteurs, corps), combinable avec `view`.
+- `q` : recherche plein texte (sujet, interlocuteurs, corps, titre choisi), combinable avec `view`. Tous les mots sont exigés, chacun vaut préfixe, sans accents ni casse ; `"expression exacte"` entre guillemets.
+- `merge` : le résultat est la conversation la plus ancienne ; les autres identifiants disparaissent (`conversation.removed`).
 - Les actions de conversation s'appliquent à tous ses messages concernés (ex. `archive` : ceux en boîte de réception).
 
 ## Messages
@@ -159,7 +160,7 @@ Charge utile d'une notification push (JSON) : `{ title, body, tag, url, priority
 | GET | `/links` | `?app=&kind=&externalId=` | `ExternalLink[]` | — (autres logiciels) |
 | GET | `/openapi.json` | — | document OpenAPI 3.1 | — |
 
-Webhooks : `POST` JSON `WebhookPayload`, en-têtes `X-Courrier-Event` et, si un secret est défini, `X-Courrier-Signature: sha256=<hmac hex du corps>`. Délai 10 s, 3 essais espacés.
+Webhooks : `POST` JSON `WebhookPayload`, en-têtes `X-Courrier-Event`, `X-Courrier-Delivery` et, si un secret est défini, `X-Courrier-Signature: sha256=<hmac hex du corps>`. Délai 10 s, 3 essais espacés (10 s, puis 60 s), redirections non suivies. Guide : `INTEROP.md`.
 
 ## Temps réel
 

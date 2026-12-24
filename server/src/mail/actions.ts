@@ -35,17 +35,28 @@ export class ActionService {
 
   /** Action sur un message ; ses autres copies (même Message-ID) suivent quand c'est cohérent. */
   async onMessage(id: Id, action: ActionName): Promise<void> {
+    const targets = this.messageTargets(id, action);
+    if (!targets) throw notFound('Message');
+    await this.apply(targets, action);
+  }
+
+  /** Même action sur plusieurs messages, en une seule opération par dossier ; les messages disparus sont ignorés. */
+  async onMessages(ids: Id[], action: ActionName): Promise<void> {
+    const targets = new Map<Id, MessageListRow>();
+    for (const id of ids) for (const t of this.messageTargets(id, action) ?? []) targets.set(t.id, t);
+    await this.apply([...targets.values()], action);
+  }
+
+  private messageTargets(id: Id, action: ActionName): MessageListRow[] | null {
     const row = this.select('m.id = ?', id)[0];
-    if (!row) throw notFound('Message');
+    if (!row) return null;
     const copies = row.message_id ? this.select('m.message_id = ?', row.message_id).filter((c) => c.folder_role !== 'drafts') : [row];
     if (!copies.some((c) => c.id === row.id)) copies.push(row);
-    let targets: MessageListRow[];
-    if (FLAG_ACTIONS[action]) targets = copies;
-    else if (action === 'archive') targets = copies.filter((c) => c.folder_role === 'inbox');
-    else if (action === 'trash') targets = copies.filter((c) => c.folder_role !== 'trash');
-    else if (action === 'spam') targets = copies.filter((c) => c.folder_role !== 'spam' && c.folder_role !== 'sent');
-    else targets = row.folder_role === 'inbox' ? [] : [row];
-    await this.apply(targets, action);
+    if (FLAG_ACTIONS[action]) return copies;
+    if (action === 'archive') return copies.filter((c) => c.folder_role === 'inbox');
+    if (action === 'trash') return copies.filter((c) => c.folder_role !== 'trash');
+    if (action === 'spam') return copies.filter((c) => c.folder_role !== 'spam' && c.folder_role !== 'sent');
+    return row.folder_role === 'inbox' ? [] : [row];
   }
 
   async onConversation(id: Id, action: ActionName): Promise<void> {

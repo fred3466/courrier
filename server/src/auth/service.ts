@@ -16,6 +16,8 @@ export interface AuthIdentity {
   kind: 'session' | 'token';
   /** Portées accordées ; une session a toutes les portées. */
   scopes: Array<'read' | 'write'>;
+  /** Jeton utilisé, le cas échéant. */
+  tokenId?: string;
 }
 
 /** Autre moyen d'authentification (ex. jetons d'API) : renvoie une identité ou null. */

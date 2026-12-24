@@ -3,6 +3,7 @@ import type { AccountCreate } from '@courrier/shared';
 import type { AppContext } from '../context';
 import { errorMessage } from '../util';
 import { liveMails, PERSO, personalCorpus, PRO, professionalCorpus } from './corpus';
+import { seedGestures, seedRules } from './organization';
 import { FakeImap, FakeSmtp } from './mail-servers';
 
 export const DEMO_PASSWORD = 'courrier-demo';
@@ -15,6 +16,8 @@ export async function startDemo(ctx: AppContext): Promise<() => Promise<void>> {
   }
   // Les serveurs repartent de zéro à chaque lancement : les comptes de la fois précédente aussi.
   for (const a of ctx.accounts.rows()) if (a.email === PERSO.email || a.email === PRO.email) await ctx.accounts.remove(a.id);
+
+  await seedRules(ctx);
 
   const box = async (who: typeof PERSO, folders: ReturnType<typeof personalCorpus>) => ({
     who,
@@ -46,6 +49,11 @@ export async function startDemo(ctx: AppContext): Promise<() => Promise<void>> {
     };
     await ctx.accounts.create(input);
   }
+  // Sans attendre : la démonstration est déjà utilisable.
+  void ctx.sync
+    .settle()
+    .then(() => ctx.db.open && seedGestures(ctx))
+    .catch((err: unknown) => ctx.log.warn(errorMessage(err)));
   const timers = liveMails().map((live, i) =>
     setTimeout(() => (live.account === 'perso' ? perso : pro).imap.deliver(live.mail.raw), LIVE_DELAYS_MS[i] ?? 60_000),
   );

@@ -17,6 +17,15 @@ import { MailPipeline } from './mail/pipeline';
 import { SyncManager } from './mail/sync/manager';
 import { ConversationService } from './organizer/conversations';
 import { ThreadOrganizer } from './organizer/index';
+import { GroupingService } from './organizer/grouping';
+import { OrganizationJournal } from './organizer/journal';
+import { LabelService } from './organizer/label-service';
+import { RuleService } from './organizer/rules';
+import { LinkService } from './interop/links';
+import { TokenService } from './interop/tokens';
+import { WebhookService } from './interop/webhooks';
+import { sendWebPush, type PushSender } from './notify/push';
+import { NotificationService } from './notify/service';
 import { OverviewService } from './overview/service';
 import { SettingsService } from './settings/service';
 import { errorMessage } from './util';
@@ -43,18 +52,30 @@ export interface AppContext {
   actions: ActionService;
   drafts: DraftService;
   overview: OverviewService;
+  labels: LabelService;
+  rules: RuleService;
+  grouping: GroupingService;
+  journal: OrganizationJournal;
+  notifications: NotificationService;
+  tokens: TokenService;
+  webhooks: WebhookService;
+  links: LinkService;
+  /** Routes de l'API réellement enregistrées (contrôle du document OpenAPI). */
+  routes: Array<{ method: string; url: string }>;
 }
 
 export interface ContextDeps {
   net?: NetDeps;
   now?: () => number;
+  /** Envoi Web Push ; remplacé dans les tests. */
+  push?: PushSender;
 }
 
 export function createContext(config: Config, log: FastifyBaseLogger, deps: ContextDeps = {}): AppContext {
   const db = openDatabase(path.join(config.dataDir, 'courrier.db'));
   const now = deps.now ?? Date.now;
   // Les services se connaissent par `ctx` et ne se servent les uns des autres qu'à l'appel, jamais à la construction.
-  const ctx = { config, db, log, now, net: deps.net ?? defaultNetDeps() } as AppContext;
+  const ctx = { config, db, log, now, net: deps.net ?? defaultNetDeps(), routes: [] as AppContext['routes'] } as AppContext;
   ctx.bus = new EventBus((err) => log.error({ err: errorMessage(err) }, 'abonné en erreur'));
   ctx.secrets = new SecretBox(loadMasterKey(config.dataDir, config.secret));
   ctx.settings = new SettingsService(db);
@@ -70,5 +91,21 @@ export function createContext(config: Config, log: FastifyBaseLogger, deps: Cont
   ctx.actions = new ActionService(ctx);
   ctx.drafts = new DraftService(ctx);
   ctx.overview = new OverviewService(ctx);
+  ctx.journal = new OrganizationJournal(ctx);
+  ctx.labels = new LabelService(ctx);
+  ctx.grouping = new GroupingService(ctx);
+  ctx.rules = new RuleService(ctx);
+  ctx.notifications = new NotificationService(ctx, deps.push ?? sendWebPush);
+  ctx.tokens = new TokenService(ctx);
+  ctx.webhooks = new WebhookService(ctx);
+  ctx.links = new LinkService(ctx);
+  ctx.bus.onInternal((event) => {
+    // Dans cet ordre : la décision de notification tient compte de ce que les règles vont archiver ou marquer lu.
+    if (event.type === 'messages.ingested') ctx.notifications.onIngested(event);
+    ctx.journal.flush();
+    ctx.rules.flushActions();
+    // Non-lus et chaleur des libellés suivent le courrier.
+    if (event.type === 'messages.ingested' || event.type === 'messages.changed') ctx.labels.refreshFor(event.conversationIds);
+  });
   return ctx;
 }

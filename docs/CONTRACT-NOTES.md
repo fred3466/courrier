@@ -1,4 +1,6 @@
-# Notes sur le contrat (serveur, phase 2)
+# Notes sur le contrat (serveur)
+
+## Phase 2
 
 Aucun changement dans `shared/`. Précisions utiles à l'interface :
 
@@ -14,3 +16,28 @@ Aucun changement dans `shared/`. Précisions utiles à l'interface :
 10. **Mode démo du serveur** : contrairement à ARCHITECTURE §12, il fait tourner la vraie synchro contre des serveurs IMAP/SMTP locaux, et livre deux courriers en direct (45 s et 150 s).
 11. **OAuth2** : refusé à la création (400). Outlook/Hotmail est détecté avec `authKind: 'oauth2'` et un avertissement.
 12. **`remoteImages: 'always'`** dans les réglages : appliqué par le serveur, même sans `remoteImages=1`.
+
+# Notes sur le contrat (interface, phase 5)
+
+1. **Ordre des règles** : `Rule.position` existe, mais ni `RuleInput` ni l'API ne permettent de le changer. L'interface affiche l'ordre sans pouvoir le modifier. Une route `POST /rules/reorder` `{ ids }`, comme pour les libellés, suffirait.
+2. **Liens profonds** : `/c/<conversation>` et `/l/<libellé>` sont gérés par l'interface. Le champ `url` d'une notification push doit suivre cette forme (`/c/<conversationId>`) ; toute autre origine est ignorée.
+3. **Route absente** : un 404 dont le message commence par « Page » est présenté comme « pas encore disponible sur ce serveur ».
+
+## Phases 3 et 6
+
+Un ajout facultatif dans `shared/` : **`Rule.error?: string`**, raison pour laquelle le serveur a désactivé la règle (expression régulière trop lente). À afficher près de l'interrupteur ; réactiver la règle l'efface.
+
+13. **Libellé retiré à la main** : s'il venait d'une règle, aucune règle ne le repose sur cette conversation (ou ce message), même avec « Appliquer ». Le rajouter à la main lève ce refus. Retirer un libellé d'une conversation le retire aussi de ses messages.
+14. **Priorité** : choisie à la main, elle n'est plus touchée par les règles. `priority: null` sur une priorité posée par une règle vaut refus de cette règle ; sur une priorité manuelle, retour à l'automatique.
+15. **`PATCH /rules/:id`** : changer les conditions retire ce que la règle seule avait posé sur des messages qui ne correspondent plus ; changer de libellé cible transfère ce qu'elle avait posé. Pour chercher de nouvelles correspondances dans le courrier existant : `applyToExisting: true`.
+16. **« Marquer lu » et « archiver » par règle** : à l'arrivée en direct et sur « Appliquer » seulement, en arrière-plan. `POST /rules/:id/apply` répond donc avant la fin de l'archivage ; les conversations se mettent à jour par SSE.
+17. **Suppression d'un libellé** : supprime les règles qui l'alimentaient. À dire dans la confirmation (`Label.ruleCount`).
+18. **`label.updated` (SSE)** : aussi émis, de façon regroupée, quand compteurs ou chaleur changent. `DELETE /labels/:id` émet `label.removed`.
+19. **Conversation créée par une règle** : `messageCount: 0` tant que rien n'y est versé ; absente des listes, mais `conversation.updated` peut l'annoncer. À ignorer si `messageCount` vaut 0.
+20. **Fusion** : la conversation renvoyée est la plus ancienne, pas forcément la première de `ids`. Suivre `id` de la réponse.
+21. **Scission** : la nouvelle conversation reçoit les libellés posés à la main et ceux que justifient ses messages. `messageIds` : identifiants affichés dans la conversation ; les autres copies suivent.
+22. **Notification SSE d'essai** (`/push/test`) : `conversationId` et `messageId` valent `''`. 204 même sans appareil abonné ; 502 si aucun envoi push n'a abouti.
+23. **`url` des notifications push** : relative (`/c/<id>`), à résoudre depuis le service worker. `tag` : identifiant de la conversation.
+24. **`ExternalActionResult`** : `ok: true` avec `error` signifie « action faite, mais le lien renvoyé n'a pas pu être enregistré ».
+25. **Webhooks** : `secret` absent = inchangé, `''` ou `null` = signature retirée. `minPriority: null` retire le filtre.
+26. **Jetons** : demander `write` accorde aussi `read` ; la réponse le reflète.

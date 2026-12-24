@@ -23,6 +23,20 @@ export function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/** Attente écourtée par l'annulation du signal ; ne rejette jamais. */
+export function pauseUnless(signal: AbortSignal, ms: number): Promise<void> {
+  if (signal.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const done = (): void => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal.addEventListener('abort', done);
+  });
+}
+
 /** Rejette si la promesse n'aboutit pas dans le délai. */
 export function withTimeout<T>(promise: Promise<T>, ms: number, label = 'Délai dépassé'): Promise<T> {
   let timer: NodeJS.Timeout;

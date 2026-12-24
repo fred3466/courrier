@@ -1,4 +1,5 @@
 import { SCHEMA_V1 } from './schema';
+import { SCHEMA_V2 } from './schema-v2';
 
 export interface Migration {
   version: number;
@@ -11,4 +12,7 @@ export interface Migration {
  * Pour faire évoluer le schéma : ajouter une entrée ici (version suivante, SQL incrémental)
  * et reporter le changement dans docs/schema.sql (schéma complet de référence).
  */
-export const MIGRATIONS: Migration[] = [{ version: 1, name: 'schéma initial', sql: SCHEMA_V1 }];
+export const MIGRATIONS: Migration[] = [
+  { version: 1, name: 'schéma initial', sql: SCHEMA_V1 },
+  { version: 2, name: 'organisation, recherche, notifications', sql: SCHEMA_V2 },
+];

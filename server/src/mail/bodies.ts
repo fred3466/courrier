@@ -107,7 +107,7 @@ export class BodyService {
       prep(this.ctx.db, 'UPDATE messages SET body_text = ?, body_html = ?, body_fetched = 1, preview_done = 1, snippet = ? WHERE id = ?').run(text, html, snippet, row.id);
     };
     // Texte enfin connu : l'organisateur peut réévaluer l'aperçu, les règles sur le contenu, l'index.
-    if (firstTime || snippet !== row.snippet) this.ctx.pipeline.change([row.id], 'text', save);
+    if (firstTime || snippet !== row.snippet || text !== row.body_text) this.ctx.pipeline.change([row.id], 'text', save);
     else save();
   }
 

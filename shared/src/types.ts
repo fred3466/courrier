@@ -424,6 +424,8 @@ export interface Rule {
   matchCount: number;
   lastMatchedAt?: IsoDate;
   createdAt: IsoDate;
+  /** Règle désactivée par le serveur : raison à afficher (ex. expression régulière trop lente). */
+  error?: string;
 }
 
 export interface RuleInput {

@@ -71,7 +71,7 @@ function participantsOf(visible: MessageListRow[], self: ReadonlySet<string>): A
 }
 
 /** Une conversation vide est gardée si une règle y verse du courrier. */
-function targetedByRule(db: Db, conversationId: Id): boolean {
+export function targetedByRule(db: Db, conversationId: Id): boolean {
   const rules = prep(db, 'SELECT target_json FROM rules').all() as Array<{ target_json: string }>;
   return rules.some((r) => parseJson<{ kind?: string; conversationId?: string }>(r.target_json, {}).conversationId === conversationId);
 }

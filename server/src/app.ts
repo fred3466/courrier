@@ -10,10 +10,13 @@ import { registerWeb } from './http/web';
 import { registerAccountRoutes } from './mail/account-routes';
 import { registerDraftRoutes } from './mail/draft-routes';
 import { registerMessageRoutes } from './mail/message-routes';
-import { registerConversationRoutes } from './organizer/routes';
+import { registerInteropRoutes } from './interop/routes';
+import { registerPushRoutes } from './notify/routes';
+import { registerConversationRoutes, registerLabelRoutes, registerRuleRoutes } from './organizer/routes';
+import { repairIndex } from './organizer/search';
 import { registerOverviewRoutes } from './overview/routes';
 import { registerSettingsRoutes } from './settings/routes';
-import { errorMessage, withTimeout } from './util';
+import { errorMessage, toIso, withTimeout } from './util';
 
 declare module 'fastify' {
   interface FastifyInstance {
@@ -29,9 +32,16 @@ const MODULES: Array<(app: FastifyInstance, ctx: AppContext) => void> = [
   registerMessageRoutes,
   registerDraftRoutes,
   registerConversationRoutes,
+  registerLabelRoutes,
+  registerRuleRoutes,
+  registerPushRoutes,
+  registerInteropRoutes,
   registerSettingsRoutes,
   registerOverviewRoutes,
 ];
+
+/** Journal brut des consultations : deux ans. */
+const VIEW_EVENTS_MS = 730 * 86_400_000;
 
 const MAX_UPLOAD = 40 * 1024 * 1024;
 
@@ -71,6 +81,9 @@ export async function buildApp(config: Config, deps: ContextDeps = {}): Promise<
   });
 
   await app.register(multipart, { limits: { fileSize: MAX_UPLOAD, files: 1 } });
+  app.addHook('onRoute', (route) => {
+    for (const method of [route.method].flat()) if (method !== 'HEAD' && route.url.startsWith('/api/')) ctx.routes.push({ method, url: route.url });
+  });
   for (const register of MODULES) register(app, ctx);
   await registerWeb(app, ctx);
 
@@ -79,9 +92,17 @@ export async function buildApp(config: Config, deps: ContextDeps = {}): Promise<
   ctx.drafts.recover();
   ctx.db.prepare("UPDATE accounts SET state = 'idle' WHERE state = 'syncing'").run();
   ctx.bodies.purgeCache();
+  ctx.notifications.keys();
+  if (repairIndex(ctx.db)) app.log.info('index de recherche reconstruit');
+  const purgeHistory = (): void => {
+    ctx.notifications.purge();
+    ctx.db.prepare('DELETE FROM view_events WHERE at < ?').run(toIso(ctx.now() - VIEW_EVENTS_MS));
+  };
+  purgeHistory();
   const daily = setInterval(() => {
     ctx.auth.purgeExpiredSessions();
     ctx.bodies.purgeCache();
+    purgeHistory();
   }, 86_400_000);
   daily.unref();
 
@@ -89,7 +110,12 @@ export async function buildApp(config: Config, deps: ContextDeps = {}): Promise<
     clearInterval(daily);
     ctx.drafts.stop();
     ctx.overview.stop();
+    ctx.labels.stop();
+    ctx.rules.stop();
+    ctx.webhooks.stop();
+    ctx.links.stop();
     await ctx.sync.stop();
+    await withTimeout(Promise.all([ctx.rules.idle(), ctx.notifications.idle()]), 3000).catch(() => {});
     await withTimeout(ctx.drafts.idle(), 3000).catch(() => {});
     ctx.db.close();
   });

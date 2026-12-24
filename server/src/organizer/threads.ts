@@ -4,6 +4,7 @@ import { prep, type Db } from '../db/index';
 import type { MessageRow } from '../db/rows';
 import { newId, parseJson, toIso } from '../util';
 import { NO_SUBJECT } from './aggregates';
+import { mergeOrigins } from './origins';
 import type { ConversationResolver, Touched } from './types';
 
 const SUBJECT_WINDOW_MS = 30 * 24 * 3600 * 1000;
@@ -52,11 +53,7 @@ export function mergeInto(db: Db, target: Id, sources: Id[], touched: Touched): 
   for (const source of sources) {
     if (source === target) continue;
     prep(db, 'UPDATE messages SET conversation_id = ? WHERE conversation_id = ?').run(target, source);
-    prep(
-      db,
-      `INSERT OR IGNORE INTO conversation_labels (conversation_id, label_id, source, rule_id, created_at)
-       SELECT ?, label_id, source, rule_id, created_at FROM conversation_labels WHERE conversation_id = ?`,
-    ).run(target, source);
+    mergeOrigins(db, target, source);
     prep(db, 'UPDATE external_links SET conversation_id = ? WHERE conversation_id = ?').run(target, source);
     prep(db, 'UPDATE drafts SET conversation_id = ? WHERE conversation_id = ?').run(target, source);
     prep(
@@ -70,6 +67,7 @@ export function mergeInto(db: Db, target: Id, sources: Id[], touched: Touched): 
          view_score_at = NULLIF(MAX(COALESCE(view_score_at, ''), COALESCE((SELECT view_score_at FROM conversations WHERE id = @source), '')), '')
        WHERE id = @target`,
     ).run({ source, target });
+    prep(db, "UPDATE view_events SET target_id = ? WHERE target_kind = 'conversation' AND target_id = ?").run(target, source);
     prep(db, 'DELETE FROM conversations WHERE id = ?').run(source);
     touched.updated.delete(source);
     touched.removed.add(source);

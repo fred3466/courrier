@@ -25,7 +25,12 @@ export function registerEventRoutes(app: FastifyInstance, ctx: AppContext): void
       if (res.writableLength > MAX_BUFFER) res.destroy();
       else res.write(`data: ${JSON.stringify(event)}\n\n`);
     });
-    const ping = setInterval(() => res.write(': ping\n\n'), PING_MS);
+    const tokenId = request.auth?.tokenId;
+    const ping = setInterval(() => {
+      // Jeton supprimé entre-temps : le flux s'arrête aussi.
+      if (tokenId && !ctx.tokens.exists(tokenId)) res.end();
+      else res.write(': ping\n\n');
+    }, PING_MS);
     const cleanup = (): void => {
       clearInterval(ping);
       unsubscribe();

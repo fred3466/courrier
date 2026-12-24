@@ -9,7 +9,14 @@ export type InternalEvent =
   | { type: 'messages.ingested'; accountId: Id; messageIds: Id[]; conversationIds: Id[]; initialSync: boolean }
   | { type: 'messages.changed'; messageIds: Id[]; conversationIds: Id[]; reason: ChangeReason }
   | { type: 'conversations.removed'; ids: Id[] }
+  /** Conversations modifiées par l'utilisateur ou par une règle (réglages, libellés, regroupement), hors courrier. */
+  | { type: 'conversations.updated'; ids: Id[] }
+  /** Un libellé est apparu parmi les libellés effectifs d'une conversation. */
+  | { type: 'conversation.label_added'; id: Id; labelId: Id }
+  /** La priorité effective d'une conversation a changé. */
   | { type: 'conversation.priority_changed'; id: Id }
+  /** Libellé créé ou modifié (pas ses compteurs). */
+  | { type: 'label.updated'; id: Id }
   | { type: 'message.sent'; accountId: Id; draftId: Id; internetMessageId: string; messageId?: Id }
   | { type: 'account.created'; accountId: Id }
   | { type: 'account.removed'; accountId: Id };
