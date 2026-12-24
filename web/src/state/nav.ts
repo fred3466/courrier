@@ -19,7 +19,29 @@ export type Route =
   | { name: 'settings-section'; section: SettingsSection }
   | { name: 'conversation'; id: Id; messageId?: Id }
   | { name: 'compose'; key: number; draftId?: Id; mode?: ReplyMode; relatedMessageId?: Id }
-  | { name: 'rule-editor'; messageId?: Id };
+  | { name: 'account-add' }
+  | { name: 'account'; id: Id }
+  /** Règle existante, règle proposée depuis un message, ou règle vide pour un libellé. */
+  | { name: 'rule-editor'; key: number; ruleId?: Id; messageId?: Id; labelId?: Id };
+
+/** Liens profonds stables : `/c/<conversation>` et `/l/<libellé>` (voir ARCHITECTURE §11). */
+export function routeOfPath(path: string): Route | null {
+  const match = /^\/([cl])\/([^/?#]+)/.exec(path);
+  if (!match?.[2]) return null;
+  let id: string;
+  try {
+    id = decodeURIComponent(match[2]);
+  } catch {
+    return null;
+  }
+  return match[1] === 'c' ? { name: 'conversation', id } : { name: 'label', id };
+}
+
+export function pathOfRoute(route: Route): string {
+  if (route.name === 'conversation') return `/c/${encodeURIComponent(route.id)}`;
+  if (route.name === 'label') return `/l/${encodeURIComponent(route.id)}`;
+  return '/';
+}
 
 export type Tab = 'inbox' | 'labels' | 'drafts' | 'settings';
 
@@ -49,13 +71,18 @@ export class NavStore {
   private readonly listeners = new Set<Listener>();
   private readonly useHistory: boolean;
   private ignorePops = 0;
-  private composeSeq = 1;
+  private seq = 1;
 
   constructor(options: { history: boolean }) {
     this.useHistory = options.history && typeof window !== 'undefined' && typeof history !== 'undefined';
     if (this.useHistory) {
       try {
-        history.replaceState({ depth: 0 }, '');
+        const linked = routeOfPath(window.location.pathname);
+        history.replaceState({ depth: 0 }, '', this.urlOf({ name: 'inbox' }));
+        if (linked) {
+          this.stack = [{ name: 'inbox' }, linked];
+          history.pushState({ depth: 1 }, '', this.urlOf(linked));
+        }
         window.addEventListener('popstate', (event) => this.onPop(event));
       } catch {
         // Historique indisponible (page en bac à sable) : navigation purement en mémoire.
@@ -75,6 +102,10 @@ export class NavStore {
     for (const l of [...this.listeners]) l();
   }
 
+  private urlOf(route: Route): string {
+    return `${pathOfRoute(route)}${window.location.search}`;
+  }
+
   private onPop(event: PopStateEvent): void {
     if (this.ignorePops > 0) {
       this.ignorePops--;
@@ -84,10 +115,13 @@ export class NavStore {
     if (depth + 1 < this.stack.length) this.commit(this.stack.slice(0, depth + 1));
   }
 
-  private pushHistory(): void {
-    if (!this.useHistory) return;
+  private writeHistory(mode: 'push' | 'replace'): void {
+    const top = this.stack[this.stack.length - 1];
+    if (!this.useHistory || !top) return;
     try {
-      history.pushState({ depth: this.stack.length - 1 }, '');
+      const state = { depth: this.stack.length - 1 };
+      if (mode === 'push') history.pushState(state, '', this.urlOf(top));
+      else history.replaceState(state, '', this.urlOf(top));
     } catch {
       // Sans historique, le retour reste possible par les boutons de l'interface.
     }
@@ -97,15 +131,23 @@ export class NavStore {
   go(route: Route): void {
     const top = this.stack[this.stack.length - 1];
     if (top && !isListRoute(top) && top.name === route.name) {
-      this.commit([...this.stack.slice(0, -1), route]);
+      this.replace(route);
       return;
     }
     this.commit([...this.stack, route]);
-    this.pushHistory();
+    this.writeHistory('push');
   }
 
   replace(route: Route): void {
     this.commit([...this.stack.slice(0, -1), route]);
+    this.writeHistory('replace');
+  }
+
+  /** Ouvre un lien profond (appui sur une notification). Faux si le chemin n'en est pas un. */
+  openPath(path: string): boolean {
+    const route = routeOfPath(path);
+    if (route) this.go(route);
+    return route !== null;
   }
 
   back(): void {
@@ -125,6 +167,7 @@ export class NavStore {
   reset(route: Route): void {
     const depth = this.stack.length - 1;
     this.commit([route]);
+    if (depth === 0) this.writeHistory('replace');
     if (this.useHistory && depth > 0) {
       try {
         this.ignorePops++;
@@ -136,6 +179,10 @@ export class NavStore {
   }
 
   compose(options: { draftId?: Id; mode?: ReplyMode; relatedMessageId?: Id } = {}): void {
-    this.go({ name: 'compose', key: this.composeSeq++, ...options });
+    this.go({ name: 'compose', key: this.seq++, ...options });
+  }
+
+  editRule(options: { ruleId?: Id; messageId?: Id; labelId?: Id } = {}): void {
+    this.go({ name: 'rule-editor', key: this.seq++, ...options });
   }
 }

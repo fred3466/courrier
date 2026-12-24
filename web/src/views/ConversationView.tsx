@@ -6,14 +6,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { PRIORITY_NAMES, heatColor } from '@courrier/shared';
 import type { MutableRefObject } from 'react';
-import type { Account, ConversationDetail, Id, IsoDate, MessageDetail, MessageSummary, ReplyMode } from '@courrier/shared';
+import type { Account, ConversationDetail, ExternalAction, Id, IsoDate, MessageDetail, MessageSummary, ReplyMode } from '@courrier/shared';
 import { errorMessage } from '../api/errors';
 import { Icon } from '../components/Icon';
 import { MessageBody } from '../components/MessageBody';
+import { LinksSheet } from '../components/LinksSheet';
 import { ColorPickerSheet, ConversationPickerSheet, LabelPickerSheet, PriorityPickerSheet } from '../components/pickers';
 import { EmptyState, ErrorState, HeatMeter, IconButton, LabelChip, MenuItem, PriorityBadge, Sheet, Spinner } from '../components/ui';
 import { colorVar } from '../lib/color';
-import { displayName, formatFullDate, formatListDate, formatSize, initials, participantNames, plural } from '../lib/format';
+import { displayName, formatFullDate, frenchSpaces, formatListDate, formatSize, initials, participantNames, plural } from '../lib/format';
 import { explainHeat } from '../lib/heat-explain';
 import { useApp, useClient, useNav, useShell, useStore } from '../state/context';
 import { useLoaded } from '../state/hooks';
@@ -26,7 +27,7 @@ type BodyState = { status: 'loading' } | { status: 'error'; error: string } | { 
 
 type SheetState =
   | null
-  | { kind: 'labels' | 'priority' | 'color' | 'heat' | 'more' | 'rename' | 'new-label' }
+  | { kind: 'labels' | 'priority' | 'color' | 'heat' | 'more' | 'rename' | 'new-label' | 'links' }
   | { kind: 'message' | 'move' | 'message-labels'; messageId: Id };
 
 const COLOR_MODE_NAMES = { inherit: 'héritée', manual: 'choisie', auto: 'automatique' } as const;
@@ -52,6 +53,8 @@ export function ConversationView({ id, focusMessageId }: { id: Id; focusMessageI
   const [sheet, setSheet] = useState<SheetState>(null);
   /** Messages déjà lus repliés entre le premier et celui qui précède la lecture : [début, fin[. */
   const [folded, setFolded] = useState<[number, number] | null>(null);
+  const [externalActions, setExternalActions] = useState<ExternalAction[]>([]);
+  const [running, setRunning] = useState<Id | null>(null);
   const [scrolled, setScrolled] = useState(false);
   const [splitting, setSplitting] = useState<Set<Id> | null>(null);
   const initialized = useRef<Id | null>(null);
@@ -62,6 +65,18 @@ export function ConversationView({ id, focusMessageId }: { id: Id; focusMessageI
   useEffect(() => {
     client.recordConversationView(id).catch(() => {});
   }, [client, id]);
+
+  // Boutons vers les autres logiciels ; un serveur qui ne les propose pas n'en affiche aucun.
+  useEffect(() => {
+    let cancelled = false;
+    client
+      .listExternalActions()
+      .then((list) => !cancelled && setExternalActions(list.filter((a) => a.enabled)))
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [client]);
 
   // À l'ouverture : dépliés = non-lus, dernier message, message demandé. Puis tout est marqué lu.
   useEffect(() => {
@@ -166,6 +181,23 @@ export function ConversationView({ id, focusMessageId }: { id: Id; focusMessageI
     if (message) nav.compose({ mode, relatedMessageId: message.id });
   };
 
+  const runAction = async (action: ExternalAction) => {
+    setRunning(action.id);
+    const result = await store.run(() => client.runExternalAction(conv.id, action.id));
+    setRunning(null);
+    if (!result) return;
+    if (!result.ok) {
+      store.toast(`« ${action.name} » a échoué : ${result.error ?? `réponse ${result.status ?? 'inconnue'}`}`, 'error');
+      return;
+    }
+    if (result.error) {
+      store.toast(`${action.name} : fait. ${result.error}`, 'info');
+      return;
+    }
+    store.toast(result.link ? `${action.name} : ${result.link.title ?? result.link.externalId} rattaché` : `${action.name} : envoyé à ${action.app}`, 'success');
+    loaded.reload();
+  };
+
   const toggle = (messageId: Id) => {
     if (splitting) {
       setSplitting((current) => {
@@ -221,8 +253,7 @@ export function ConversationView({ id, focusMessageId }: { id: Id; focusMessageI
 
       <div className="scroll conv-scroll" onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 44)}>
         <div className="conv-intro">
-          {/* Espace insécable devant la ponctuation double : elle ne commence jamais une ligne. */}
-          <h1>{conv.title.replace(/ ([:;?!»])/g, '\u00a0$1')}</h1>
+          <h1>{frenchSpaces(conv.title)}</h1>
           <p className="conv-head-sub">
             <span>{participantNames(conv.participants, 5) || 'Moi'}</span>
             <span className="conv-head-count">{plural(conv.messageCount, 'message', 'messages')}</span>
@@ -260,11 +291,19 @@ export function ConversationView({ id, focusMessageId }: { id: Id; focusMessageI
               <Icon name={conv.muted ? 'bellOff' : 'bell'} size={15} />
               {conv.muted ? 'En sourdine' : 'Sourdine'}
             </button>
-            {conv.links.map((link) => (
-              <a key={link.id} className="pill" href={link.url} target="_blank" rel="noopener noreferrer">
-                <Icon name="link" size={15} />
-                {link.title ?? link.externalId}
-              </a>
+            {conv.links
+              .filter((link) => link.url && /^https?:/i.test(link.url))
+              .map((link) => (
+                <a key={link.id} className="pill" href={link.url} target="_blank" rel="noopener noreferrer">
+                  <Icon name="link" size={15} />
+                  {link.title ?? link.externalId}
+                </a>
+              ))}
+            {externalActions.map((action) => (
+              <button key={action.id} type="button" className="pill" disabled={running !== null} onClick={() => void runAction(action)}>
+                <Icon name="plug" size={15} />
+                {running === action.id ? 'Envoi…' : action.name}
+              </button>
             ))}
           </div>
         </div>
@@ -302,7 +341,7 @@ export function ConversationView({ id, focusMessageId }: { id: Id; focusMessageI
                 loadBody(m.id, true);
               }}
               onReply={(mode) => compose(mode, m)}
-              onRule={() => nav.go({ name: 'rule-editor', messageId: m.id })}
+              onRule={() => nav.editRule({ messageId: m.id })}
               onMenu={() => setSheet({ kind: 'message', messageId: m.id })}
               refEl={m.id === focusMessageId ? focusRef : undefined}
             />
@@ -432,16 +471,23 @@ export function ConversationView({ id, focusMessageId }: { id: Id; focusMessageI
               />
             ) : null}
             <MenuItem
+              icon="link"
+              label="Liens vers d'autres logiciels"
+              hint={conv.links.length > 0 ? plural(conv.links.length, 'lien', 'liens') : undefined}
+              onClick={() => setSheet({ kind: 'links' })}
+            />
+            <MenuItem
               icon="wand"
               label="Créer une règle depuis cette conversation"
               onClick={() => {
                 setSheet(null);
-                if (replyTarget) nav.go({ name: 'rule-editor', messageId: replyTarget.id });
+                if (replyTarget) nav.editRule({ messageId: replyTarget.id });
               }}
             />
           </div>
         </Sheet>
       ) : null}
+      {sheet?.kind === 'links' ? <LinksSheet conversation={conv} onClose={() => setSheet(null)} /> : null}
       {sheet?.kind === 'rename' ? (
         <RenameSheet
           title={conv.title}
@@ -493,7 +539,7 @@ export function ConversationView({ id, focusMessageId }: { id: Id; focusMessageI
               label="Créer une règle depuis ce message"
               onClick={() => {
                 setSheet(null);
-                nav.go({ name: 'rule-editor', messageId: sheetMessage.id });
+                nav.editRule({ messageId: sheetMessage.id });
               }}
             />
             <MenuItem

@@ -267,6 +267,11 @@ export class DemoClient implements ApiClient {
   private readonly incomingDelays: [number, number];
   private autoIncoming: boolean;
 
+  private setupRequired = false;
+  private authenticated = true;
+  /** Prochain compte ajouté = premier compte : il reçoit le courrier de démonstration. */
+  private firstRun = false;
+
   private accounts: Account[] = [];
   private readonly messages = new Map<Id, StoredMessage>();
   private readonly conversations = new Map<Id, StoredConversation>();
@@ -1066,19 +1071,41 @@ export class DemoClient implements ApiClient {
   // ───────────────────────────── Authentification ─────────────────────────────
 
   async authStatus(): Promise<AuthStatus> {
-    return this.respond({ setupRequired: false, authenticated: true, demo: true, version: '0.1.0-démo' });
+    return this.respond({ setupRequired: this.setupRequired, authenticated: this.authenticated, demo: true, version: '0.1.0-démo' });
   }
 
-  async setup(_password: string): Promise<void> {
-    return this.respond(undefined);
+  async setup(password: string): Promise<void> {
+    this.setupRequired = false;
+    return this.login(password);
   }
 
-  async login(_password: string): Promise<void> {
+  async login(password: string): Promise<void> {
+    if (/^faux$/i.test(password)) throw new ApiError('unauthorized', 'Mot de passe incorrect.', 401);
+    this.authenticated = true;
     return this.respond(undefined);
   }
 
   async logout(): Promise<void> {
+    this.authenticated = false;
     return this.respond(undefined);
+  }
+
+  /** Rejoue l'installation : instance sans mot de passe ni compte ; le courrier revient avec le premier compte ajouté. */
+  simulateFirstRun(): void {
+    this.setupRequired = true;
+    this.authenticated = false;
+    this.firstRun = true;
+    this.clearAll();
+  }
+
+  private clearAll(): void {
+    this.stopTimers();
+    this.accounts = [];
+    this.rules = [];
+    this.tokens = [];
+    this.webhooks = [];
+    this.externalActions = [];
+    for (const map of [this.messages, this.conversations, this.labels, this.drafts, this.folderPrefs]) map.clear();
   }
 
   // ───────────────────────────── Comptes ─────────────────────────────
@@ -1107,8 +1134,9 @@ export class DemoClient implements ApiClient {
               steps: [
                 'Activez la validation en deux étapes sur votre compte.',
                 "Créez un mot de passe d'application nommé « Courrier ».",
-                'Collez ici les 16 caractères obtenus, sans espaces.',
+                'Collez ici les 16 caractères obtenus ; les espaces sont sans importance.',
               ],
+              url: preset.name === 'Gmail' ? 'https://myaccount.google.com/apppasswords' : undefined,
             }
           : undefined,
       });
@@ -1122,11 +1150,25 @@ export class DemoClient implements ApiClient {
       authKind: 'password',
       source: 'guess',
       confidence: 'low',
-      warnings: ['Réglages devinés à partir du nom de domaine : vérifiez-les auprès de votre hébergeur.'],
+      warnings: ['Ce domaine a plusieurs serveurs possibles. Si la connexion échoue, essayez une autre configuration.'],
+      alternatives: [
+        { label: 'Serveur unique « mail »', imap: { host: `mail.${domain}`, port: 993, security: 'tls' }, smtp: { host: `mail.${domain}`, port: 587, security: 'starttls' } },
+        { label: 'Hébergement OVH', imap: { host: 'ssl0.ovh.net', port: 993, security: 'tls' }, smtp: { host: 'ssl0.ovh.net', port: 465, security: 'tls' } },
+      ],
     });
   }
 
-  async testAccount(_input: AccountCreate): Promise<ConnectionTestResult> {
+  /** Mots de passe d'essai : « faux » est refusé, « lent » ne répond pas, « certificat » échoue sauf certificat accepté. */
+  async testAccount(input: AccountCreate): Promise<ConnectionTestResult> {
+    if (/^faux$/i.test(input.password)) {
+      const refused = { ok: false, code: 'auth' as const, error: 'Identifiant ou mot de passe refusé.' };
+      return this.respond({ imap: refused, smtp: refused });
+    }
+    if (/^lent$/i.test(input.password)) return this.respond({ imap: { ok: true }, smtp: { ok: false, code: 'timeout', error: 'Le serveur ne répond pas.' } });
+    if (/^certificat$/i.test(input.password) && !input.imap.allowInvalidCert) {
+      const tls = { ok: false, code: 'tls' as const, error: 'Certificat non reconnu.' };
+      return this.respond({ imap: tls, smtp: tls });
+    }
     return this.respond({ imap: { ok: true }, smtp: { ok: true } });
   }
 
@@ -1152,13 +1194,43 @@ export class DemoClient implements ApiClient {
       enabled: true,
       signature: input.signature,
       syncDays: input.syncDays ?? this.settings.sync.defaultSyncDays,
-      status: { state: 'idle', lastSyncAt: iso(this.clock()) },
+      status: { state: 'syncing', progress: { done: 0, total: 0 } },
       createdAt: iso(this.clock()),
     };
     this.accounts.push(account);
-    this.emit({ type: 'account.status', accountId: account.id, status: account.status });
+    this.simulateInitialSync(account);
     this.changed([]);
     return this.respond(clone(account));
+  }
+
+  /** Première synchro simulée : progression, puis courrier (tout le jeu fictif si c'est le premier compte). */
+  private simulateInitialSync(account: Account): void {
+    const total = this.firstRun ? 96 : 0;
+    const steps = 6;
+    for (let i = 1; i <= steps; i++) {
+      this.later(() => {
+        if (!this.accounts.includes(account)) return;
+        account.status = i < steps ? { state: 'syncing', progress: { done: Math.round((total * i) / steps), total, folder: i < 4 ? 'Réception' : 'Envoyés' } } : { state: 'idle', lastSyncAt: iso(this.clock()) };
+        if (i === steps && this.firstRun) this.adoptSeed(account);
+        this.emit({ type: 'account.status', accountId: account.id, status: account.status });
+      }, 500 * i);
+    }
+  }
+
+  /** Le compte ajouté prend la place du premier compte fictif, avec son courrier et ses libellés. */
+  private adoptSeed(account: Account): void {
+    this.firstRun = false;
+    this.clearAll();
+    this.seed();
+    const [first, ...others] = this.accounts;
+    if (!first) return;
+    const { id } = first;
+    Object.assign(first, clone(account), { id: account.id });
+    for (const m of this.messages.values()) if (m.accountId === id) m.accountId = account.id;
+    for (const d of this.drafts.values()) if (d.accountId === id) d.accountId = account.id;
+    for (const other of others) void this.deleteAccount(other.id);
+    this.accounts = [Object.assign(account, clone(first))];
+    this.changed([...this.conversations.keys()]);
   }
 
   async updateAccount(id: Id, patch: AccountUpdate): Promise<Account> {

@@ -154,6 +154,12 @@ export function ComposeView(props: { draftId?: Id; mode?: ReplyMode; relatedMess
     };
   }, [flush]);
 
+  // Session expirée puis rétablie : le texte est resté à l'écran, on l'enregistre dès la reconnexion.
+  const locked = useApp((s) => s.locked);
+  useEffect(() => {
+    if (!locked && dirty.current) void flush();
+  }, [locked, flush]);
+
   // Hauteur du texte ajustée au contenu.
   const body = fields?.body ?? '';
   useEffect(() => {

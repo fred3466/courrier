@@ -74,7 +74,7 @@
 .list-end {
   display: flex;
   justify-content: center;
-  min-height: 84px;
+  min-height: 20px;
   padding: 10px;
 }
 
@@ -490,7 +490,7 @@
 /* ───────────── Libellés ───────────── */
 
 .label-list {
-  padding-bottom: 84px;
+  padding-bottom: 20px;
 }
 
 .label-row {
@@ -580,7 +580,7 @@
 /* ───────────── Brouillons ───────────── */
 
 .draft-list {
-  padding-bottom: 84px;
+  padding-bottom: 20px;
 }
 
 .draft-row {

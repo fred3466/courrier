@@ -1,6 +1,5 @@
 /** Coquille de l'application : navigation basse, tiroir, volets, messages éphémères, dialogues. */
 import { useEffect, useMemo, useState } from 'react';
-import type { FormEvent } from 'react';
 import type { Id } from '@courrier/shared';
 import { Icon } from './components/Icon';
 import type { IconName } from './components/Icon';
@@ -9,13 +8,19 @@ import { colorVar } from './lib/color';
 import { ShellContext, useApp, useNav, useStack, useStore } from './state/context';
 import { useWide } from './state/hooks';
 import { isListRoute, tabOf } from './state/nav';
-import type { Route, SecondaryView, Tab } from './state/nav';
+import type { Route, SecondaryView, SettingsSection, Tab } from './state/nav';
+import { AccessView } from './views/AccessView';
+import { AccountWizard } from './views/AccountWizard';
+import { AccountView, AccountsView } from './views/AccountsView';
 import { ComposeView } from './views/ComposeView';
 import { ConversationView } from './views/ConversationView';
 import { DraftsView } from './views/DraftsView';
 import { LabelsView } from './views/LabelsView';
 import { MailListView } from './views/MailListView';
-import { RuleEditorSoon, SettingsDisplay, SettingsHeat, SettingsSoon, SettingsView } from './views/SettingsView';
+import { InteropView } from './views/InteropView';
+import { NotificationsView } from './views/NotificationsView';
+import { RuleEditorView, RulesView } from './views/RulesView';
+import { SettingsDisplay, SettingsHeat, SettingsView } from './views/SettingsView';
 
 const TABS: Array<{ id: Tab; icon: IconName; label: string }> = [
   { id: 'inbox', icon: 'inbox', label: 'Réception' },
@@ -42,6 +47,13 @@ export function App() {
   const error = useApp((s) => s.error);
   const display = useApp((s) => s.settings.display);
   const demo = useApp((s) => s.demo);
+  const locked = useApp((s) => s.locked);
+  const onboarding = useApp((s) => s.onboarding);
+
+  // La couche du dessous reste montée (rien n'est perdu) mais sort du parcours clavier.
+  useEffect(() => {
+    document.getElementById('app-content')?.toggleAttribute('inert', locked);
+  }, [locked]);
 
   useEffect(() => {
     void store.start();
@@ -81,15 +93,31 @@ export function App() {
           <ErrorState message={error ?? ''} onRetry={() => void store.start()} />
         </div>
       ) : phase === 'auth' ? (
-        <AuthGate />
+        <AccessView />
       ) : (
-        <Workspace />
+        <div id="app-content" className="app-content">
+          {onboarding ? <AccountWizard welcome /> : <Workspace />}
+        </div>
       )}
+      {locked ? (
+        <div className="lock-layer">
+          <AccessView />
+        </div>
+      ) : null}
       <Toasts />
       <ConfirmDialog />
     </div>
   );
 }
+
+const SECTION_VIEWS: Record<SettingsSection, () => JSX.Element> = {
+  display: () => <SettingsDisplay />,
+  heat: () => <SettingsHeat />,
+  accounts: () => <AccountsView />,
+  rules: () => <RulesView />,
+  notifications: () => <NotificationsView />,
+  interop: () => <InteropView />,
+};
 
 function renderRoute(route: Route, context: { activeConversationId?: Id; activeSection?: Route }): JSX.Element {
   switch (route.name) {
@@ -106,15 +134,17 @@ function renderRoute(route: Route, context: { activeConversationId?: Id; activeS
     case 'settings':
       return <SettingsView active={context.activeSection?.name === 'settings-section' ? context.activeSection.section : undefined} />;
     case 'settings-section':
-      if (route.section === 'display') return <SettingsDisplay />;
-      if (route.section === 'heat') return <SettingsHeat />;
-      return <SettingsSoon key={route.section} section={route.section} />;
+      return SECTION_VIEWS[route.section]();
     case 'conversation':
       return <ConversationView key={route.id} id={route.id} focusMessageId={route.messageId} />;
     case 'compose':
       return <ComposeView key={route.key} draftId={route.draftId} mode={route.mode} relatedMessageId={route.relatedMessageId} />;
     case 'rule-editor':
-      return <RuleEditorSoon key={route.messageId ?? 'new'} messageId={route.messageId} />;
+      return <RuleEditorView key={route.key} ruleId={route.ruleId} messageId={route.messageId} labelId={route.labelId} />;
+    case 'account-add':
+      return <AccountWizard />;
+    case 'account':
+      return <AccountView key={route.id} id={route.id} />;
   }
 }
 
@@ -196,26 +226,27 @@ function Workspace() {
     );
   } else {
     const showNav = isListRoute(top);
-    const showFab = showNav && top.name !== 'settings';
+    const tabButton = (t: (typeof TABS)[number]) => (
+      <button key={t.id} type="button" className={tab === t.id ? 'is-on' : ''} aria-current={tab === t.id ? 'page' : undefined} onClick={() => goTab(t.id)}>
+        <span className="nav-icon">
+          <Icon name={t.icon} size={22} />
+          {badge(t.id) > 0 ? <span className="nav-badge">{badge(t.id)}</span> : null}
+        </span>
+        <span>{t.label}</span>
+      </button>
+    );
     content = (
       <>
         <div className="pane pane-single">{renderRoute(top, {})}</div>
-        {showFab ? (
-          <button type="button" className="fab" onClick={() => nav.compose()} aria-label="Écrire un message">
-            <Icon name="compose" size={24} />
-          </button>
-        ) : null}
         {showNav ? (
           <nav className="bottom-nav" aria-label="Navigation principale">
-            {TABS.map((t) => (
-              <button key={t.id} type="button" className={tab === t.id ? 'is-on' : ''} aria-current={tab === t.id ? 'page' : undefined} onClick={() => goTab(t.id)}>
-                <span className="nav-icon">
-                  <Icon name={t.icon} size={22} />
-                  {badge(t.id) > 0 ? <span className="nav-badge">{badge(t.id)}</span> : null}
-                </span>
-                <span>{t.label}</span>
-              </button>
-            ))}
+            {TABS.slice(0, 2).map(tabButton)}
+            <button type="button" className="nav-compose" onClick={() => nav.compose()} aria-label="Écrire un message">
+              <span>
+                <Icon name="compose" size={23} />
+              </span>
+            </button>
+            {TABS.slice(2).map(tabButton)}
           </nav>
         ) : null}
       </>
@@ -365,43 +396,5 @@ function ConfirmDialog() {
         </div>
       </div>
     </div>
-  );
-}
-
-/** Connexion : écran provisoire, complété en phase 5. */
-function AuthGate() {
-  const store = useStore();
-  const auth = useApp((s) => s.auth);
-  const [password, setPassword] = useState('');
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const setup = auth?.setupRequired ?? false;
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
-    if (setup && password.length < 8) {
-      setError('Choisissez un mot de passe de 8 caractères au moins.');
-      return;
-    }
-    setBusy(true);
-    setError(await store.authenticate(password));
-    setBusy(false);
-  };
-  return (
-    <form className="auth" onSubmit={(e) => void submit(e)}>
-      <h1>Courrier</h1>
-      <p>{setup ? "Premier lancement : choisissez le mot de passe d'accès à cette instance." : "Entrez le mot de passe d'accès."}</p>
-      <label className="input-row">
-        <span>Mot de passe</span>
-        <input type="password" autoComplete={setup ? 'new-password' : 'current-password'} value={password} onChange={(e) => setPassword(e.target.value)} autoFocus />
-      </label>
-      {error ? (
-        <p className="form-error" role="alert">
-          {error}
-        </p>
-      ) : null}
-      <button type="submit" className="btn is-primary" disabled={busy || !password}>
-        {setup ? 'Définir le mot de passe' : 'Se connecter'}
-      </button>
-    </form>
   );
 }

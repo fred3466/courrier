@@ -1,29 +1,29 @@
-/** Réglages : sommaire, puis Affichage et Chaleur avec aperçu en direct. Les autres rubriques arrivent en phase 5. */
+/** Réglages : sommaire, puis Affichage et Chaleur avec aperçu en direct. Les autres rubriques ont leur propre fichier. */
 import { useEffect, useMemo, useState } from 'react';
-import type { ReactNode } from 'react';
 import { DEFAULT_SETTINGS, heatColor } from '@courrier/shared';
-import type { ConversationSummary, DisplaySettings, HeatSettings, Priority, RuleInput, RulePreview, SortMode, SwipeAction } from '@courrier/shared';
-import { errorMessage } from '../api/errors';
+import type { ConversationSummary, DisplaySettings, HeatSettings, Priority, SortMode, SwipeAction } from '@courrier/shared';
+import { DemoClient } from '../api/demo';
 import { ConversationRow } from '../components/ConversationRow';
 import { Icon } from '../components/Icon';
 import type { IconName } from '../components/Icon';
-import { EmptyState, ErrorState, Field, IconButton, Segmented, Spinner, Switch } from '../components/ui';
+import { Field, IconButton, Segmented, Switch } from '../components/ui';
 import { colorVar } from '../lib/color';
 import { SORT_NAMES, SWIPE_ACTION_NAMES, buildRowModel, conversationRowSource } from '../lib/display';
 import type { RowContext } from '../lib/display';
-import { formatAgo, plural } from '../lib/format';
+import { plural } from '../lib/format';
 import { explainHeat } from '../lib/heat-explain';
 import type { HeatPartKey } from '../lib/heat-explain';
 import { useApp, useClient, useNav, useShell, useStore } from '../state/context';
 import type { SettingsSection } from '../state/nav';
+import { SectionShell } from './SectionShell';
 
-const SECTIONS: Array<{ id: SettingsSection; icon: IconName; title: string; text: string; ready: boolean }> = [
-  { id: 'display', icon: 'layers', title: 'Affichage', text: 'Densité, contenu des lignes, couleurs, balayages', ready: true },
-  { id: 'heat', icon: 'flame', title: 'Chaleur et couleurs', text: 'Ce qui fait monter une conversation, et à quelle vitesse elle refroidit', ready: true },
-  { id: 'accounts', icon: 'at', title: 'Comptes', text: 'Ajouter, modifier, synchroniser', ready: false },
-  { id: 'rules', icon: 'wand', title: 'Règles', text: 'Alimenter seuls les libellés et les conversations', ready: false },
-  { id: 'notifications', icon: 'bell', title: 'Priorités et notifications', text: 'Qui a le droit de vous déranger, et quand', ready: false },
-  { id: 'interop', icon: 'plug', title: 'Interopérabilité', text: 'Jetons, webhooks, actions vers vos autres logiciels', ready: false },
+const SECTIONS: Array<{ id: SettingsSection; icon: IconName; title: string; text: string}> = [
+  { id: 'display', icon: 'layers', title: 'Affichage', text: 'Densité, contenu des lignes, couleurs, balayages' },
+  { id: 'heat', icon: 'flame', title: 'Chaleur et couleurs', text: 'Ce qui fait monter une conversation, et à quelle vitesse elle refroidit' },
+  { id: 'accounts', icon: 'at', title: 'Comptes', text: 'Ajouter, modifier, synchroniser' },
+  { id: 'rules', icon: 'wand', title: 'Règles', text: 'Alimenter seuls les libellés et les conversations' },
+  { id: 'notifications', icon: 'bell', title: 'Priorités et notifications', text: 'Qui a le droit de vous déranger, et quand' },
+  { id: 'interop', icon: 'plug', title: 'Interopérabilité', text: 'Jetons, webhooks, actions vers vos autres logiciels' },
 ];
 
 export function SettingsView({ active }: { active?: SettingsSection }) {
@@ -32,6 +32,18 @@ export function SettingsView({ active }: { active?: SettingsSection }) {
   const auth = useApp((s) => s.auth);
   const demo = useApp((s) => s.demo);
   const accounts = useApp((s) => s.accounts);
+  const store = useStore();
+  const { client } = store;
+  // Après une déconnexion, on repart de la réception et non du dernier écran ouvert.
+  const logout = () => void store.logout().then(() => nav.reset({ name: 'inbox' }));
+  // Démonstration : rejoue l'installation depuis une instance vide.
+  const replay =
+    client instanceof DemoClient
+      ? () => {
+          client.simulateFirstRun();
+          logout();
+        }
+      : null;
   return (
     <section className="view" aria-label="Réglages">
       <header className="topbar">
@@ -54,12 +66,21 @@ export function SettingsView({ active }: { active?: SettingsSection }) {
                   <strong>{s.title}</strong>
                   <small>{s.id === 'accounts' && accounts.length > 0 ? `${plural(accounts.length, 'compte réuni', 'comptes réunis')}` : s.text}</small>
                 </span>
-                {s.ready ? null : <span className="soon">bientôt</span>}
                 <Icon name="chevronRight" size={18} />
               </button>
             </li>
           ))}
         </ul>
+        <div className="settings-actions">
+          <button type="button" className="btn" onClick={logout}>
+            Se déconnecter
+          </button>
+          {replay ? (
+            <button type="button" className="btn is-quiet" onClick={replay}>
+              Revoir le premier lancement
+            </button>
+          ) : null}
+        </div>
         <p className="settings-foot">
           Courrier {auth?.version ?? ''}
           {demo ? ' : démonstration, données fictives' : ''}
@@ -69,25 +90,11 @@ export function SettingsView({ active }: { active?: SettingsSection }) {
   );
 }
 
-function SectionShell(props: { title: string; children: ReactNode; onReset?: () => void }) {
-  const nav = useNav();
-  return (
-    <section className="view settings" aria-label={props.title}>
-      <header className="topbar">
-        <IconButton icon="back" label="Retour" onClick={() => nav.back()} />
-        <div className="topbar-title">
-          <h1>{props.title}</h1>
-        </div>
-        {props.onReset ? (
-          <button type="button" className="btn is-quiet is-small" onClick={props.onReset}>
-            Réinitialiser
-          </button>
-        ) : null}
-      </header>
-      <div className="scroll settings-scroll">{props.children}</div>
-    </section>
-  );
-}
+const resetButton = (onReset: () => void) => (
+  <button type="button" className="btn is-quiet is-small" onClick={onReset}>
+    Réinitialiser
+  </button>
+);
 
 // ───────────────────────────── Affichage ─────────────────────────────
 
@@ -206,7 +213,7 @@ export function SettingsDisplay() {
   const set = (patch: Partial<DisplaySettings>) => store.setDisplay(patch);
 
   return (
-    <SectionShell title="Affichage" onReset={() => store.setDisplay(DEFAULT_SETTINGS.display)}>
+    <SectionShell title="Affichage" action={resetButton(() => store.setDisplay(DEFAULT_SETTINGS.display))}>
       <div className="preview" aria-label="Aperçu de la liste">
         <div className="preview-list">
           {samples.map((conv) => (
@@ -426,7 +433,7 @@ export function SettingsHeat() {
   }).sort((a, b) => b.explanation.heat - a.explanation.heat);
 
   return (
-    <SectionShell title="Chaleur et couleurs" onReset={() => store.setHeat(DEFAULT_SETTINGS.heat)}>
+    <SectionShell title="Chaleur et couleurs" action={resetButton(() => store.setHeat(DEFAULT_SETTINGS.heat))}>
       <div className="preview heat-preview" aria-label="Aperçu : classement de quatre conversations types">
         <ol>
           {rows.map(({ sc, explanation }) => {
@@ -498,134 +505,3 @@ export function SettingsHeat() {
     </SectionShell>
   );
 }
-
-// ───────────────────────────── Rubriques à venir ─────────────────────────────
-
-const SOON: Record<Exclude<SettingsSection, 'display' | 'heat'>, { title: string; icon: IconName; text: string }> = {
-  accounts: { title: 'Comptes', icon: 'at', text: "L'assistant d'ajout de compte (détection automatique, Gmail et fournisseurs courants) arrive à l'étape suivante." },
-  rules: { title: 'Règles', icon: 'wand', text: "L'éditeur de règles (interlocuteurs, sujet et variantes, aperçu en direct) arrive à l'étape suivante." },
-  notifications: { title: 'Priorités et notifications', icon: 'bell', text: 'Le réglage des notifications par priorité, des heures de silence et des surcharges par libellé arrive à l’étape suivante.' },
-  interop: { title: 'Interopérabilité', icon: 'plug', text: 'Jetons d’API, webhooks et actions vers vos autres logiciels arrivent à l’étape suivante.' },
-};
-
-export function SettingsSoon({ section }: { section: Exclude<SettingsSection, 'display' | 'heat'> }) {
-  const info = SOON[section];
-  const accounts = useApp((s) => s.accounts);
-  const overview = useApp((s) => s.overview);
-  const now = useApp((s) => s.now);
-  return (
-    <SectionShell title={info.title}>
-      {section === 'accounts' && accounts.length > 0 ? (
-        <ul className="account-list">
-          {accounts.map((a) => (
-            <li key={a.id} style={colorVar(a.color)}>
-              <span className="account-dot is-large" aria-hidden="true" />
-              <span className="account-list-text">
-                <strong>{a.label}</strong>
-                <small>{a.email}</small>
-                <small>
-                  {a.status.state === 'syncing' ? 'Synchronisation en cours' : a.status.state === 'idle' ? `Relevé ${formatAgo(a.status.lastSyncAt, now)}` : (a.status.error ?? 'Hors ligne')}
-                </small>
-              </span>
-              <span className="account-list-unread">{overview?.byAccount[a.id]?.unread ?? 0}</span>
-            </li>
-          ))}
-        </ul>
-      ) : null}
-      <EmptyState icon={info.icon} title="Écran en préparation" text={info.text} />
-    </SectionShell>
-  );
-}
-
-/** Écran provisoire de « Créer une règle depuis ce message » : la règle proposée, son aperçu, création telle quelle. */
-export function RuleEditorSoon({ messageId }: { messageId?: string }) {
-  const client = useClient();
-  const store = useStore();
-  const nav = useNav();
-  const labels = useApp((s) => s.labels);
-  const [state, setState] = useState<{ status: 'loading' | 'ready' | 'error'; rule?: RuleInput; preview?: RulePreview; error?: string }>({ status: 'loading' });
-  const [creating, setCreating] = useState(false);
-
-  useEffect(() => {
-    if (!messageId) {
-      setState({ status: 'ready' });
-      return;
-    }
-    let cancelled = false;
-    (async () => {
-      const rule = await client.suggestRule(messageId);
-      const preview = await client.previewRule({ conditions: rule.conditions });
-      if (!cancelled) setState({ status: 'ready', rule, preview });
-    })().catch((error: unknown) => !cancelled && setState({ status: 'error', error: errorMessage(error) }));
-    return () => {
-      cancelled = true;
-    };
-  }, [client, messageId]);
-
-  const rule = state.rule;
-  const targetLabel = rule?.target.kind === 'label' ? labels.find((l) => l.id === (rule.target.kind === 'label' ? rule.target.labelId : '')) : undefined;
-
-  const create = async () => {
-    if (!rule) return;
-    setCreating(true);
-    const created = await store.run(() => client.createRule({ ...rule, applyToExisting: true }));
-    setCreating(false);
-    if (!created) return;
-    await store.refreshLabels();
-    store.toast(`Règle « ${created.name} » créée et appliquée au courrier existant`, 'success');
-    nav.back();
-  };
-
-  return (
-    <SectionShell title="Nouvelle règle">
-      {state.status === 'loading' ? <Spinner label="Analyse du message…" /> : null}
-      {state.status === 'error' ? <ErrorState message={state.error ?? ''} /> : null}
-      {state.status === 'ready' && rule ? (
-        <div className="rule-draft">
-          <h2 className="settings-title">Règle proposée</h2>
-          <div className="settings-group">
-            <dl>
-              <dt>Nom</dt>
-              <dd>{rule.name}</dd>
-              {rule.conditions.participants ? (
-                <>
-                  <dt>Interlocuteurs (l'un d'eux)</dt>
-                  <dd>{rule.conditions.participants.values.join(', ')}</dd>
-                </>
-              ) : null}
-              {rule.conditions.subject ? (
-                <>
-                  <dt>Sujet et ses variantes</dt>
-                  <dd>« {rule.conditions.subject.value} »</dd>
-                </>
-              ) : null}
-              <dt>Destination</dt>
-              <dd>{targetLabel ? `Libellé « ${targetLabel.name} »` : 'Cette conversation, alimentée en continu'}</dd>
-            </dl>
-          </div>
-          {state.preview ? (
-            <>
-              <h2 className="settings-title">{plural(state.preview.matchCount, 'message correspond', 'messages correspondent')} déjà</h2>
-              <ul className="rule-sample">
-                {state.preview.sample.map((m) => (
-                  <li key={m.id}>
-                    <strong>{m.from.name ?? m.from.address}</strong>
-                    <span>{m.subject}</span>
-                  </li>
-                ))}
-              </ul>
-            </>
-          ) : null}
-          <div className="rule-actions">
-            <button type="button" className="btn is-primary" disabled={creating} onClick={() => void create()}>
-              Créer cette règle
-            </button>
-            <p className="form-hint">L'éditeur complet (conditions, cible, actions, aperçu en direct) arrive à l'étape suivante.</p>
-          </div>
-        </div>
-      ) : null}
-      {state.status === 'ready' && !rule ? <EmptyState icon="wand" title="Écran en préparation" text={SOON.rules.text} /> : null}
-    </SectionShell>
-  );
-}
-

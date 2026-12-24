@@ -122,6 +122,11 @@ export function formatSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1).replace('.', ',')} Mo`;
 }
 
+/** Espaces insécables autour de la ponctuation double : elle ne commence ni ne finit jamais seule une ligne. */
+export function frenchSpaces(text: string): string {
+  return text.replace(/« /g, '«\u00a0').replace(/ ([:;?!»])/g, '\u00a0$1');
+}
+
 export function plural(n: number, one: string, many: string): string {
   return `${n} ${n > 1 ? many : one}`;
 }

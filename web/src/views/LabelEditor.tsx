@@ -1,11 +1,14 @@
 /** Création et édition d'un libellé : nom, couleur (choisie ou automatique), priorité, épinglage. */
 import { useState } from 'react';
 import { PALETTE, PRIORITY_NAMES, heatColor } from '@courrier/shared';
-import type { Label, LabelInput, Priority } from '@courrier/shared';
+import type { Label, LabelInput, NotifyOverride, Priority, Rule } from '@courrier/shared';
 import { errorMessage } from '../api/errors';
 import { PriorityBadge, Segmented, Sheet, Swatches, Switch } from '../components/ui';
+import { Icon } from '../components/Icon';
 import { plural } from '../lib/format';
-import { useApp, useClient, useStore } from '../state/context';
+import { useApp, useClient, useNav, useStore } from '../state/context';
+import { useLoaded } from '../state/hooks';
+import { NotifyOverrideFields } from './NotificationsView';
 
 export function LabelEditorSheet(props: { label?: Label; onClose: () => void; onSaved?: (label: Label) => void; onDeleted?: () => void }) {
   const client = useClient();
@@ -19,6 +22,7 @@ export function LabelEditorSheet(props: { label?: Label; onClose: () => void; on
   const [color, setColor] = useState(editing?.color ?? PALETTE[count % PALETTE.length] ?? '#2563eb');
   const [priority, setPriority] = useState<Priority>(editing?.priority ?? 2);
   const [pinned, setPinned] = useState(editing?.pinned ?? false);
+  const [notify, setNotify] = useState<NotifyOverride | null>(editing?.notify ?? null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -29,7 +33,7 @@ export function LabelEditorSheet(props: { label?: Label; onClose: () => void; on
     }
     setSaving(true);
     setError(null);
-    const input: LabelInput = { name: name.trim(), description: description.trim(), colorMode, color, priority, pinned };
+    const input: LabelInput = { name: name.trim(), description: description.trim(), colorMode, color, priority, pinned, notify };
     try {
       const saved = editing ? await client.updateLabel(editing.id, input) : await client.createLabel(input);
       await store.refreshLabels();
@@ -46,7 +50,7 @@ export function LabelEditorSheet(props: { label?: Label; onClose: () => void; on
     if (!editing) return;
     const ok = await store.confirm({
       title: `Supprimer « ${editing.name} » ?`,
-      message: `Les ${plural(editing.conversationCount, 'conversation', 'conversations')} du libellé sont conservées, sans ce libellé. Les règles qui l'alimentent sont supprimées.`,
+      message: `Les ${plural(editing.conversationCount, 'conversation', 'conversations')} du libellé sont conservées, sans ce libellé.${editing.ruleCount > 0 ? ` ${editing.ruleCount > 1 ? `Ses ${editing.ruleCount} règles partent` : 'Sa règle part'} avec lui.` : ''}`,
       confirmLabel: 'Supprimer le libellé',
       danger: true,
     });
@@ -136,13 +140,11 @@ export function LabelEditorSheet(props: { label?: Label; onClose: () => void; on
           <p className="form-hint">Ses conversations en héritent, sauf si vous leur fixez une priorité.</p>
         </div>
         <Switch label="Épingler en tête des libellés" checked={pinned} onChange={setPinned} />
-        {editing ? (
-          <p className="form-hint">
-            {editing.ruleCount > 0
-              ? `${plural(editing.ruleCount, 'règle alimente', 'règles alimentent')} ce libellé.`
-              : 'Aucune règle : ce libellé ne reçoit que vos ajouts à la main.'}
-          </p>
-        ) : null}
+        <div className="input-row">
+          <span>Notifications</span>
+          <NotifyOverrideFields value={notify} priority={priority} onChange={setNotify} />
+        </div>
+        {editing ? <LabelRules label={editing} onLeave={props.onClose} /> : null}
         {error ? (
           <p className="form-error" role="alert">
             {error}
@@ -150,5 +152,38 @@ export function LabelEditorSheet(props: { label?: Label; onClose: () => void; on
         ) : null}
       </form>
     </Sheet>
+  );
+}
+
+/** Règles qui alimentent ce libellé, avec accès direct à leur éditeur. */
+function LabelRules({ label, onLeave }: { label: Label; onLeave: () => void }) {
+  const client = useClient();
+  const nav = useNav();
+  const loaded = useLoaded<Rule[]>(`label-rules:${label.id}`, () => client.listRules(), 0);
+  const rules = (loaded.data ?? []).filter((r) => r.target.kind === 'label' && r.target.labelId === label.id);
+  const open = (options: { ruleId?: string; labelId?: string }) => {
+    onLeave();
+    nav.editRule(options);
+  };
+  return (
+    <div className="input-row">
+      <span>Règles qui l'alimentent</span>
+      <div className="label-rules">
+        {rules.map((r) => (
+          <button key={r.id} type="button" className="line" onClick={() => open({ ruleId: r.id })}>
+            <Icon name="wand" size={18} />
+            <span className="line-text">
+              <strong>{r.name}</strong>
+              <small>{r.enabled ? plural(r.matchCount, 'message attrapé', 'messages attrapés') : 'Désactivée'}</small>
+            </span>
+            <Icon name="chevronRight" size={18} />
+          </button>
+        ))}
+        <button type="button" className="add-row" onClick={() => open({ labelId: label.id })}>
+          <Icon name="plus" size={18} />
+          Ajouter une règle
+        </button>
+      </div>
+    </div>
   );
 }

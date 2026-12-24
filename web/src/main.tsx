@@ -4,6 +4,7 @@ import './styles/layout.css';
 import './styles/list.css';
 import './styles/conversation.css';
 import './styles/forms.css';
+import './styles/setup.css';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
@@ -29,6 +30,21 @@ if (demo) {
   // Point d'entrée pour piloter la démonstration (captures d'écran, essais).
   (window as unknown as { __courrier?: unknown }).__courrier = { store, nav, demo };
 }
+
+// Application installable : jamais dans la démonstration ni en développement.
+if (!STANDALONE && import.meta.env.PROD && !demo && 'serviceWorker' in navigator) {
+  navigator.serviceWorker.register('/sw.js').catch(() => {
+    // Sans service worker, l'interface fonctionne ; seules les notifications en arrière-plan manquent.
+  });
+  navigator.serviceWorker.addEventListener('message', (event: MessageEvent<{ type?: string; path?: string }>) => {
+    if (event.data?.type === 'courrier.open' && event.data.path) nav.openPath(event.data.path);
+  });
+}
+
+// Le réseau revient alors que l'ouverture avait échoué : on réessaie sans attendre.
+window.addEventListener('online', () => {
+  if (store.getState().phase === 'error') void store.start();
+});
 
 const root = document.getElementById('root');
 if (root) {

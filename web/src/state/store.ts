@@ -16,7 +16,7 @@ import type {
   ServerEvent,
   Settings,
 } from '@courrier/shared';
-import { errorMessage } from '../api/errors';
+import { ApiError, errorMessage } from '../api/errors';
 
 export interface Toast {
   id: number;
@@ -36,6 +36,10 @@ export interface ConfirmRequest {
 export interface AppState {
   phase: 'loading' | 'auth' | 'ready' | 'error';
   error: string | null;
+  /** Session expirée : la connexion est demandée par-dessus l'écran en cours, qui reste en place. */
+  locked: boolean;
+  /** Aucun compte au démarrage : l'assistant d'ajout tient lieu d'accueil. */
+  onboarding: boolean;
   auth: AuthStatus | null;
   demo: boolean;
   accounts: Account[];
@@ -57,6 +61,16 @@ export interface AppState {
 
 type Listener = () => void;
 
+/** Une route que le serveur ne connaît pas encore ne doit pas bloquer le reste de l'interface. */
+async function ifMissing<T>(request: Promise<T>, fallback: T): Promise<T> {
+  try {
+    return await request;
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) return fallback;
+    throw error;
+  }
+}
+
 export class AppStore {
   readonly client: ApiClient;
   private state: AppState;
@@ -67,6 +81,7 @@ export class AppStore {
   private pendingSettings: DeepPartial<Settings> | null = null;
   private settingsTimer: ReturnType<typeof setTimeout> | null = null;
   private toastSeq = 1;
+  private lastSyncReload = 0;
   /** Ouverture d'une conversation depuis une notification (branchée par la navigation). */
   openConversation: (id: Id) => void = () => {};
 
@@ -75,6 +90,8 @@ export class AppStore {
     this.state = {
       phase: 'loading',
       error: null,
+      locked: false,
+      onboarding: false,
       auth: null,
       demo,
       accounts: [],
@@ -129,19 +146,39 @@ export class AppStore {
   private async load(): Promise<void> {
     const [accounts, labels, settings, overview] = await Promise.all([
       this.client.listAccounts(),
-      this.client.listLabels(),
+      ifMissing(this.client.listLabels(), []),
       this.client.getSettings(),
-      this.client.getOverview(),
+      ifMissing<Overview | null>(this.client.getOverview(), null),
     ]);
-    this.set({ phase: 'ready', accounts, labels, settings, overview, now: Date.now() });
+    this.set({
+      phase: 'ready',
+      locked: false,
+      onboarding: accounts.length === 0 && this.state.phase !== 'ready',
+      accounts,
+      labels,
+      settings,
+      overview,
+      now: Date.now(),
+    });
     this.unsubscribe?.();
     this.unsubscribe = this.client.subscribe((event) => this.handleEvent(event));
     if (this.clockTimer === null) this.clockTimer = setInterval(() => this.set({ now: Date.now() }), 60_000);
   }
 
-  /** La session a expiré (401) : retour à l'écran de connexion. */
+  /** La session a expiré (401) : on redemande la connexion sans démonter l'écran, pour ne perdre aucun texte. */
   sessionExpired(): void {
-    if (this.state.phase === 'ready') void this.start();
+    if (this.state.phase === 'ready' && !this.state.locked) this.set({ locked: true, toasts: [] });
+  }
+
+  async logout(): Promise<void> {
+    if (!(await this.attempt(() => this.client.logout()))) return;
+    this.dispose();
+    this.set({ phase: 'loading', locked: false, accounts: [], labels: [], overview: null, accountFilter: null, toasts: [], fresh: {} });
+    await this.start();
+  }
+
+  finishOnboarding(): void {
+    this.set({ onboarding: false, conversationsVersion: this.state.conversationsVersion + 1 });
   }
 
   /** Le flux d'événements s'est rétabli : l'état a pu changer pendant la coupure. */
@@ -165,8 +202,8 @@ export class AppStore {
     try {
       const [accounts, labels, overview] = await Promise.all([
         this.client.listAccounts(),
-        this.client.listLabels(),
-        this.client.getOverview(),
+        ifMissing(this.client.listLabels(), []),
+        ifMissing(this.client.getOverview(), this.state.overview),
       ]);
       this.set({ accounts, labels, overview });
     } catch (error) {
@@ -192,11 +229,21 @@ export class AppStore {
       case 'label.removed':
         this.set({ labels: s.labels.filter((l) => l.id !== event.id) });
         break;
-      case 'account.status':
-        this.set({
-          accounts: s.accounts.map((a) => (a.id === event.accountId ? { ...a, status: event.status } : a)),
-        });
+      case 'account.status': {
+        const known = s.accounts.find((a) => a.id === event.accountId);
+        if (!known) {
+          void this.reloadShared();
+          break;
+        }
+        this.set({ accounts: s.accounts.map((a) => (a.id === event.accountId ? { ...a, status: event.status } : a)) });
+        // Une synchro ne signale pas chaque message : les listes sont relues pendant (sans excès) et à la fin.
+        const finished = known.status.state === 'syncing' && event.status.state !== 'syncing';
+        if (finished || (event.status.progress && Date.now() - this.lastSyncReload > 2000)) {
+          this.lastSyncReload = Date.now();
+          this.set({ conversationsVersion: this.state.conversationsVersion + 1, draftsVersion: this.state.draftsVersion + 1 });
+        }
         break;
+      }
       case 'message.new': {
         const id = event.conversation.id;
         this.set({ conversationsVersion: s.conversationsVersion + 1, fresh: { ...s.fresh, [id]: true } });
@@ -207,6 +254,9 @@ export class AppStore {
         break;
       }
       case 'conversation.updated':
+        // Conversation créée par une règle et encore vide : elle n'apparaît dans aucune liste.
+        if (event.conversation.messageCount > 0) this.set({ conversationsVersion: s.conversationsVersion + 1 });
+        break;
       case 'conversation.removed':
         this.set({ conversationsVersion: s.conversationsVersion + 1 });
         break;
@@ -283,6 +333,10 @@ export class AppStore {
     }
   }
 
+  async refreshAccounts(): Promise<void> {
+    await this.reloadShared();
+  }
+
   async refreshLabels(): Promise<void> {
     try {
       this.set({ labels: await this.client.listLabels() });
@@ -344,9 +398,15 @@ export class AppStore {
     current.resolve(ok);
   }
 
-  /** Connexion ou premier lancement (écran provisoire, complété en phase 5). */
+  /** Connexion, premier lancement, ou reprise d'une session expirée. Renvoie le message d'erreur éventuel. */
   async authenticate(password: string): Promise<string | null> {
     try {
+      if (this.state.locked) {
+        await this.client.login(password);
+        await this.load();
+        this.resync();
+        return null;
+      }
       if (this.state.auth?.setupRequired) await this.client.setup(password);
       else await this.client.login(password);
       await this.start();

@@ -135,6 +135,9 @@ export class HttpClient implements ApiClient {
     if (!response.ok) {
       if (response.status === 401) this.options.onUnauthorized?.();
       const error = (data as Partial<ApiErrorBody> | undefined)?.error;
+      if (response.status === 404 && (!error || error.message?.startsWith('Page'))) {
+        throw new ApiError('not_available', "Cette fonction n'est pas encore disponible sur ce serveur.", 404);
+      }
       if (error && typeof error.message === 'string') {
         throw new ApiError(error.code ?? 'error', error.message, response.status, error.details);
       }

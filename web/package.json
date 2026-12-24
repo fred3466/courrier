@@ -11,7 +11,8 @@
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json",
     "screenshots": "node scripts/screenshots.mjs",
-    "journeys": "node scripts/journeys.mjs"
+    "journeys": "node scripts/journeys.mjs",
+    "proof": "node scripts/server-proof.mjs"
   },
   "dependencies": {
     "@courrier/shared": "file:../shared",

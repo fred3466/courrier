@@ -155,12 +155,12 @@ body {
   display: none;
 }
 
-/* ───────────── Navigation basse et bouton d'écriture ───────────── */
+/* ───────────── Navigation basse ───────────── */
 
 .bottom-nav {
   flex: none;
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(5, 1fr);
   padding-bottom: env(safe-area-inset-bottom);
   border-top: 1px solid var(--line);
   background: var(--surface);
@@ -192,8 +192,7 @@ body {
 }
 
 .bottom-nav .is-on .nav-icon {
-  background: var(--accent);
-  color: var(--accent-ink);
+  background: color-mix(in srgb, var(--ink) 12%, transparent);
 }
 
 .nav-badge {
@@ -213,19 +212,15 @@ body {
   text-align: center;
 }
 
-.fab {
-  position: absolute;
-  right: 14px;
-  bottom: calc(70px + env(safe-area-inset-bottom));
-  z-index: 20;
+/* Écrire est au centre de la barre, sous le pouce : rien ne flotte plus sur les listes. */
+.nav-compose > span {
   display: grid;
   place-items: center;
-  width: 56px;
-  height: 56px;
-  border-radius: 17px;
+  width: 54px;
+  height: 46px;
+  border-radius: 15px;
   background: var(--accent);
   color: var(--accent-ink);
-  box-shadow: var(--shadow);
 }
 
 /* ───────────── Tiroir ───────────── */
@@ -389,26 +384,4 @@ body {
 
 .pane-detail {
   background: var(--bg);
-}
-
-/* ───────────── Connexion ───────────── */
-
-.auth {
-  width: 100%;
-  max-width: 360px;
-  margin: auto;
-  padding: 24px;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.auth h1 {
-  font-size: 1.75rem;
-  font-weight: 700;
-  letter-spacing: -0.02em;
-}
-
-.auth p {
-  color: var(--ink-2);
 }

@@ -196,12 +196,96 @@ try {
 
   // 11. Texte agrandi au maximum : rien ne dépasse.
   await page.evaluate(() => window.__courrier.store.setDisplay({ fontScale: 1.3, density: 'normal', showAvatars: true, previewLines: 3 }));
-  for (const route of [{ name: 'inbox' }, { name: 'labels' }, { name: 'drafts' }, { name: 'settings' }, { name: 'settings-section', section: 'display' }, { name: 'settings-section', section: 'heat' }, { name: 'conversation', id: convId }, { name: 'compose', key: 99, mode: 'new' }]) {
+  for (const route of [{ name: 'inbox' }, { name: 'labels' }, { name: 'drafts' }, { name: 'settings' }, { name: 'settings-section', section: 'display' }, { name: 'settings-section', section: 'heat' }, { name: 'conversation', id: convId }, { name: 'compose', key: 99, mode: 'new' }, { name: 'account-add' }, { name: 'rule-editor', key: 98 }, ...['accounts', 'rules', 'notifications', 'interop'].map((section) => ({ name: 'settings-section', section }))]) {
     await page.evaluate((r) => window.__courrier.nav.go(r), route);
     await pause(400);
     const over = await overflowing(page);
     if (over.length) check(`texte à 130 % : ${route.section ?? route.name}`, false, over.join(', '));
   }
+  await page.evaluate(() => window.__courrier.store.setDisplay({ fontScale: 1 }));
+
+  // 12. Règle créée pas à pas, puis retrouvée depuis la fiche du libellé.
+  await page.evaluate(() => window.__courrier.nav.reset({ name: 'settings' }));
+  await pause(300);
+  await tapText('.settings-menu button', 'Règles');
+  await tapText('.topbar .icon-btn', 'Nouvelle règle');
+  await page.type('.address-field input', 'nadia');
+  await pause(500);
+  await tapText('.suggestions button', 'Nadia');
+  await tapText('.address-text', '');
+  await pause(700);
+  check('une adresse s’élargit à son domaine', (await texts('.rule-live'))[0].includes('vient de tout '), (await texts('.rule-count'))[0]);
+  await tapText('.rule-add .pill', 'Sujet');
+  await tapText('.toggles button', 'Factures');
+  await tapText('.form-foot .btn', 'Créer la règle');
+  await pause(500);
+  check('règle créée et listée', (await texts('.rule-row')).some((t) => t.includes('Factures') && t.includes('vient de tout')));
+  await tapText('.toast button', 'Fermer');
+  await (await page.$$('.rule-row .folder-switch')).at(-1).tap();
+  await pause(500);
+  check('règle désactivée', (await page.$('.rule-row.is-off')) !== null);
+
+  // 13. Notifications : l'exemple suit le réglage.
+  await tapText('.topbar .icon-btn', 'Retour');
+  await tapText('.settings-menu button', 'Priorités');
+  const normalRow = async () => (await texts('.outcomes tbody tr'))[2];
+  const quietBefore = await normalRow();
+  await tapText('.policy-head', 'Silencieuse');
+  await tapText('.policy .switch-row', 'Avec un son');
+  check('l’exemple suit la politique', quietBefore.includes('sans son') && (await normalRow()).includes('sonne'));
+
+  // 14. Interopérabilité : jeton, webhook, action dans une conversation.
+  await tapText('.topbar .icon-btn', 'Retour');
+  await tapText('.settings-menu button', 'Interopérabilité');
+  await tapText('.add-row', 'Ajouter un webhook');
+  await page.type('.sheet input[type="url"]', 'pas une adresse');
+  await tapText('.sheet .btn', 'Ajouter');
+  check('adresse de webhook vérifiée', (await texts('.sheet .form-error'))[0].includes('adresse complète'));
+  await page.$eval('.sheet input[type="url"]', (e) => e.select());
+  await page.type('.sheet input[type="url"]', 'https://projets.exemple.fr/courrier');
+  await tapText('.sheet .btn', 'Ajouter');
+  await tapText('.line', 'projets.exemple.fr');
+  await tapText('.sheet .btn', 'Envoyer un essai');
+  check('webhook ajouté et essayé', (await texts('.test-row'))[0].includes('réussi'));
+  await tapText('.sheet .icon-btn', 'Fermer');
+  await page.evaluate((id) => window.__courrier.nav.go({ name: 'conversation', id }), convId);
+  await page.waitForSelector('.conv-pills');
+  await pause(500);
+  const linksBefore = (await demoConv(convId)).links.length;
+  await tapText('.conv-pills .pill', 'Créer une tâche');
+  await pause(500);
+  check('action externe : le lien se rattache', (await demoConv(convId)).links.length === linksBefore + 1 && (await page.$('.conv-pills a.pill')) !== null);
+
+  // 15. Session expirée pendant l'écriture, puis premier lancement complet.
+  await tapText('.conv-reply .btn', 'Répondre');
+  await page.waitForSelector('.compose-body');
+  await page.type('.compose-body', 'Texte à ne pas perdre');
+  await page.evaluate(() => window.__courrier.store.sessionExpired());
+  await page.waitForSelector('.lock-layer');
+  await page.type('.lock-layer input[type="password"]', 'demo');
+  await tapText('.lock-layer .btn', 'Se connecter');
+  await pause(500);
+  check('reconnexion sans perdre le texte', (await page.$('.lock-layer')) === null && (await page.$eval('.compose-body', (e) => e.value)).includes('ne pas perdre'));
+  await tapText('.compose .icon-btn', 'Fermer et garder le brouillon');
+  await page.evaluate(() => window.__courrier.nav.reset({ name: 'settings' }));
+  await pause(300);
+  await tapText('.settings-actions .btn', 'Revoir le premier lancement');
+  await page.waitForSelector('.access');
+  for (const field of await page.$$('.access input[type="password"]')) await field.type('demonstration');
+  await tapText('.access .btn', 'Définir');
+  await page.waitForSelector('.wizard input');
+  await page.type('.wizard input', 'camille.martin@gmail.com');
+  await tapText('.wizard .btn', 'Continuer');
+  await page.type('.wizard .input-with-button input', 'faux');
+  await tapText('.wizard .btn', 'Vérifier');
+  check('erreur de connexion expliquée', (await texts('.checks'))[0].includes("mot de passe d'application"));
+  await page.type('.wizard .input-with-button input', '-corrige');
+  await tapText('.wizard .btn', 'Vérifier');
+  await tapText('.wizard .btn', 'Ajouter ce compte');
+  await page.waitForFunction(() => document.querySelector('.wizard-sync h2')?.textContent.endsWith('est prêt'), { timeout: 10_000 });
+  await tapText('.wizard .btn', 'Ouvrir ma réception');
+  await page.waitForSelector('.list .row');
+  check('premier lancement jusqu’à la réception', (await ids()).length > 3, `${(await ids()).length} conversations`);
   check('aucune erreur de console, aucune requête réseau', problems.length === 0, problems.join(' | '));
 } catch (error) {
   await page.screenshot({ path: '/tmp/journey-failure.png' });

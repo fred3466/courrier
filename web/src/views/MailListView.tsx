@@ -408,7 +408,12 @@ export function MailListView(props: {
           debouncedQ ? (
             <EmptyState icon="search" title={`Aucun résultat pour « ${debouncedQ} »`} text="Essayez un autre mot, un nom ou une adresse." />
           ) : (
-            <EmptyState icon={empty?.icon ?? 'mail'} title={empty?.title ?? ''} text={empty?.text} />
+            <EmptyState
+              icon={empty?.icon ?? 'mail'}
+              title={accounts.length === 0 ? 'Aucun compte' : (empty?.title ?? '')}
+              text={accounts.length === 0 ? 'Ajoutez une adresse : son courrier arrivera ici.' : empty?.text}
+              action={accounts.length === 0 ? { label: 'Ajouter un compte', run: () => nav.go({ name: 'account-add' }) } : undefined}
+            />
           )
         ) : (
           <>

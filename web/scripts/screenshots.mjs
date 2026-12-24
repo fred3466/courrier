@@ -1,6 +1,6 @@
 // Captures d'écran de la démonstration, écrites dans web/screenshots/.
 //   npm run screenshots            toutes
-//   npm run screenshots -- inbox   celles dont le nom contient « inbox »
+//   npm run screenshots -- inbox   celles dont le nom suit ce motif
 import { mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { ROOT, launch, openDemo, overflowing, pause } from './browser.mjs';
@@ -34,6 +34,30 @@ const openHtml = (page) =>
   });
 const openLabel = (page) => page.evaluate(async () => window.__courrier.nav.go({ name: 'label', id: (await window.__courrier.demo.listLabels())[0].id }));
 
+const section = (name) => (page) => page.evaluate((n) => { const { nav } = window.__courrier; nav.reset({ name: 'settings' }); nav.go({ name: 'settings-section', section: n }); }, name);
+const type = (sel, text) => (page) => page.type(sel, text);
+const tap = (text, sel = 'button') => async (page) => {
+  const handle = await page.evaluateHandle((s, t) => [...document.querySelectorAll(s)].find((e) => e.textContent.trim().startsWith(t) || e.getAttribute('aria-label') === t), sel, text);
+  await handle.asElement().scrollIntoView();
+  await handle.asElement().click();
+  await pause(350);
+};
+const firstRun = async (page) => {
+  await page.evaluate(() => {
+    const { demo, store } = window.__courrier;
+    demo.simulateFirstRun();
+    void store.logout();
+  });
+  await page.waitForSelector('.access');
+};
+const wizard = (email) => async (page) => {
+  await page.evaluate(() => window.__courrier.nav.go({ name: 'account-add' }));
+  await page.waitForSelector('.wizard input');
+  await page.type('.wizard input', email);
+  await tap('Continuer')(page);
+};
+const editRule = (options) => (page) => page.evaluate((o) => window.__courrier.nav.editRule(o), options);
+
 const SHOTS = [
   ['01-reception', {}, []],
   ['02-conversation', {}, [openRow(0)]],
@@ -57,6 +81,32 @@ const SHOTS = [
   ['23-libelles-sombre', { dark: true }, [tab('labels')]],
   ['24-affichage-sombre', { dark: true }, [tab('settings'), go({ name: 'settings-section', section: 'display' })]],
   ['25-courrier-html-sombre', { dark: true }, [openHtml]],
+  ['40-premier-lancement', {}, [firstRun]],
+  ['41-session-expiree', {}, [reply, (page) => page.evaluate(() => window.__courrier.store.sessionExpired())]],
+  ['42-accueil-sans-compte', {}, [firstRun, type('.access label:nth-of-type(1) input', 'motdepasse-essai'), type('.access label:nth-of-type(2) input', 'motdepasse-essai'), tap('Définir')]],
+  ['43-compte-gmail', {}, [wizard('camille.martin@gmail.com')]],
+  ['44-compte-erreur', {}, [wizard('camille@atelier-exemple.fr'), type('.wizard .input-with-button input', 'faux'), tap('Vérifier'), wait(300), scroll('.wizard-scroll', 400)]],
+  ['45-compte-avance', {}, [wizard('camille@atelier-exemple.fr'), tap('Réglages avancés', 'summary'), tap('Accepter un certificat', '.switch-row'), scroll('.wizard-scroll', 5000)]],
+  ['46-compte-identite', {}, [wizard('camille.martin@gmail.com'), type('.wizard .input-with-button input', 'essai'), tap('Vérifier')]],
+  ['47-compte-synchro', {}, [wizard('camille.martin@gmail.com'), type('.wizard .input-with-button input', 'essai'), tap('Vérifier'), tap('Ajouter ce compte')]],
+  ['50-comptes', {}, [section('accounts')]],
+  ['51-compte', {}, [section('accounts'), wait(200), click('.item')]],
+  ['52-compte-dossiers', {}, [section('accounts'), wait(200), click('.item'), wait(400), scroll('.settings-scroll', 520)]],
+  ['60-regles', {}, [section('rules')]],
+  ['61-regle', {}, [section('rules'), wait(300), click('.rule-main')]],
+  ['62-regle-alors', {}, [section('rules'), wait(300), click('.rule-main'), wait(600), scroll('.settings-scroll', 560)]],
+  ['63-regle-apercu', {}, [section('rules'), wait(300), click('.rule-main'), wait(600), scroll('.settings-scroll', 1150)]],
+  ['64-regle-vide', {}, [editRule({})]],
+  ['70-notifications', {}, [section('notifications')]],
+  ['71-notifications-detail', {}, [section('notifications'), wait(300), tap('Haute', '.policy-head'), scroll('.settings-scroll', 560)]],
+  ['72-libelle-notifications', {}, [tab('labels'), wait(400), click('.label-row .icon-btn'), wait(400), tap('Sur mesure'), scroll('.sheet-body', 700)]],
+  ['80-interop', {}, [section('interop')]],
+  ['81-jeton', {}, [section('interop'), wait(300), tap('Créer un jeton'), type('.sheet input', 'Gestion de projets'), tap('Créer le jeton')]],
+  ['82-webhook', {}, [section('interop'), wait(300), tap('Ajouter un webhook')]],
+  ['83-liens', {}, [openRow(0), wait(500), tap('Autres actions', '.conv-head .icon-btn'), tap('Liens vers')]],
+  ['90-regle-sombre', { dark: true }, [section('rules'), wait(300), click('.rule-main')]],
+  ['91-notifications-sombre', { dark: true }, [section('notifications')]],
+  ['92-regles-deux-volets', { width: 1280, height: 800, touch: false, scale: 1 }, [section('rules'), wait(300), click('.rule-main')]],
   ['31-reception-412', { width: 412, height: 915 }, []],
   ['32-deux-volets', { width: 1280, height: 800, touch: false, scale: 1 }, [openRow(1)]],
 ];
@@ -65,7 +115,7 @@ const filter = process.argv[2];
 const browser = await launch();
 let failures = 0;
 for (const [name, options, steps] of SHOTS) {
-  if (filter && !name.includes(filter)) continue;
+  if (filter && !new RegExp(filter).test(name)) continue;
   const { page, problems } = await openDemo(browser, options);
   await page.evaluate(() => document.fonts.ready);
   for (const step of steps) await step(page);
