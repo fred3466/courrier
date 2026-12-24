@@ -72,6 +72,10 @@ CREATE TABLE conversations (
   last_message_at TEXT,
   last_incoming_at TEXT,
   in_inbox INTEGER NOT NULL DEFAULT 0,
+  in_archive INTEGER NOT NULL DEFAULT 0, -- au moins une copie dans un dossier d'archive (ou « Tous les messages »)
+  in_trash INTEGER NOT NULL DEFAULT 0,
+  in_spam INTEGER NOT NULL DEFAULT 0,
+  live INTEGER NOT NULL DEFAULT 1,       -- 0 : ne contient plus que des messages en corbeille ou en indésirables
   has_sent INTEGER NOT NULL DEFAULT 0,
   has_attachments INTEGER NOT NULL DEFAULT 0,
   flagged INTEGER NOT NULL DEFAULT 0,
@@ -89,7 +93,7 @@ CREATE TABLE messages (
   id TEXT PRIMARY KEY,
   account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
   folder_id TEXT NOT NULL REFERENCES folders(id) ON DELETE CASCADE,
-  uid INTEGER NOT NULL,
+  uid INTEGER NOT NULL,                  -- négatif : provisoire (déplacement ou envoi en attente de l'UID du serveur)
   conversation_id TEXT REFERENCES conversations(id) ON DELETE SET NULL,
   conversation_locked INTEGER NOT NULL DEFAULT 0, -- rattaché à la main : ne plus déplacer
   message_id TEXT,                       -- en-tête Message-ID, sans chevrons
@@ -113,9 +117,9 @@ CREATE TABLE messages (
   has_attachments INTEGER NOT NULL DEFAULT 0,
   attachments_json TEXT NOT NULL DEFAULT '[]',
   body_text TEXT,
-  body_html TEXT,
-  body_fetched INTEGER NOT NULL DEFAULT 0,
-  parts_json TEXT NOT NULL DEFAULT '{}', -- { text?, html? } : numéros des parties MIME du corps
+  body_html TEXT,                        -- HTML d'origine : assaini à la lecture, jamais renvoyé tel quel
+  body_fetched INTEGER NOT NULL DEFAULT 0, -- 1 : corps complet en cache (sinon body_text = extrait)
+  parts_json TEXT NOT NULL DEFAULT '{}', -- { text: [...], html: [...] } : parties MIME du corps ({ part, encoding, charset, size })
   preview_done INTEGER NOT NULL DEFAULT 0, -- aperçu texte déjà tenté en arrière-plan
   gm_msgid TEXT,
   gm_thrid TEXT,
@@ -208,6 +212,7 @@ CREATE TABLE drafts (
   remote_message_id TEXT,                -- copie dans le dossier Brouillons du compte (messages.id)
   in_reply_to TEXT,                      -- en-têtes de réponse (Message-ID sans chevrons)
   refs_json TEXT NOT NULL DEFAULT '[]',
+  remote_dirty INTEGER NOT NULL DEFAULT 0, -- 1 : modifié ici, copie distante à mettre à jour
   body_loaded INTEGER NOT NULL DEFAULT 1, -- 0 : brouillon distant dont le corps n'a pas encore été récupéré
   updated_at TEXT NOT NULL,
   created_at TEXT NOT NULL

@@ -1,4 +1,5 @@
 import type { Id, ServerEvent } from '@courrier/shared';
+import type { ChangeReason } from './organizer/types';
 
 /**
  * Événements internes, pour les modules qui réagissent au courrier
@@ -6,9 +7,10 @@ import type { Id, ServerEvent } from '@courrier/shared';
  */
 export type InternalEvent =
   | { type: 'messages.ingested'; accountId: Id; messageIds: Id[]; conversationIds: Id[]; initialSync: boolean }
-  | { type: 'messages.changed'; messageIds: Id[]; conversationIds: Id[] }
+  | { type: 'messages.changed'; messageIds: Id[]; conversationIds: Id[]; reason: ChangeReason }
   | { type: 'conversations.removed'; ids: Id[] }
-  | { type: 'message.sent'; accountId: Id; draftId: Id; internetMessageId: string; conversationId?: Id }
+  | { type: 'conversation.priority_changed'; id: Id }
+  | { type: 'message.sent'; accountId: Id; draftId: Id; internetMessageId: string; messageId?: Id }
   | { type: 'account.created'; accountId: Id }
   | { type: 'account.removed'; accountId: Id };
 

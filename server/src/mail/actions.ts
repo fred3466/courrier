@@ -1,0 +1,224 @@
+/** Actions sur les messages : appliquées en base d'abord, puis sur le serveur ; annulées si celui-ci refuse. */
+import type { FolderRole, Id, MessageAction } from '@courrier/shared';
+import type { AppContext } from '../context';
+import { prep } from '../db/index';
+import { MESSAGE_LIST_COLUMNS, type FolderRow, type MessageListRow } from '../db/rows';
+import { invalid, notFound, upstream } from '../errors';
+import { asObject } from '../http/validate';
+import { visibleMessages } from '../organizer/aggregates';
+import { errorMessage } from '../util';
+import { folderByRole } from './pipeline';
+
+type ActionName = MessageAction['action'];
+
+const ACTIONS: readonly ActionName[] = ['markRead', 'markUnread', 'flag', 'unflag', 'archive', 'trash', 'spam', 'moveToInbox'];
+const FLAG_ACTIONS: Partial<Record<ActionName, { column: 'seen' | 'flagged'; flag: string; value: 0 | 1 }>> = {
+  markRead: { column: 'seen', flag: '\\Seen', value: 1 },
+  markUnread: { column: 'seen', flag: '\\Seen', value: 0 },
+  flag: { column: 'flagged', flag: '\\Flagged', value: 1 },
+  unflag: { column: 'flagged', flag: '\\Flagged', value: 0 },
+};
+const MOVE_TARGETS: Partial<Record<ActionName, FolderRole>> = { archive: 'archive', trash: 'trash', spam: 'spam', moveToInbox: 'inbox' };
+
+export function parseAction(body: unknown): ActionName {
+  const action = asObject(body).action;
+  if (typeof action !== 'string' || !(ACTIONS as readonly string[]).includes(action)) throw invalid('Action inconnue.');
+  return action as ActionName;
+}
+
+export class ActionService {
+  constructor(private readonly ctx: AppContext) {}
+
+  private select(where: string, param: string): MessageListRow[] {
+    return prep(this.ctx.db, `SELECT ${MESSAGE_LIST_COLUMNS} FROM messages m JOIN folders f ON f.id = m.folder_id WHERE ${where}`).all(param) as MessageListRow[];
+  }
+
+  /** Action sur un message ; ses autres copies (même Message-ID) suivent quand c'est cohérent. */
+  async onMessage(id: Id, action: ActionName): Promise<void> {
+    const row = this.select('m.id = ?', id)[0];
+    if (!row) throw notFound('Message');
+    const copies = row.message_id ? this.select('m.message_id = ?', row.message_id).filter((c) => c.folder_role !== 'drafts') : [row];
+    if (!copies.some((c) => c.id === row.id)) copies.push(row);
+    let targets: MessageListRow[];
+    if (FLAG_ACTIONS[action]) targets = copies;
+    else if (action === 'archive') targets = copies.filter((c) => c.folder_role === 'inbox');
+    else if (action === 'trash') targets = copies.filter((c) => c.folder_role !== 'trash');
+    else if (action === 'spam') targets = copies.filter((c) => c.folder_role !== 'spam' && c.folder_role !== 'sent');
+    else targets = row.folder_role === 'inbox' ? [] : [row];
+    await this.apply(targets, action);
+  }
+
+  async onConversation(id: Id, action: ActionName): Promise<void> {
+    this.ctx.conversations.row(id);
+    await this.apply(this.conversationTargets(id, action), action);
+  }
+
+  private conversationTargets(id: Id, action: ActionName): MessageListRow[] {
+    const all = this.ctx.conversations.messageRows(id).filter((m) => m.folder_role !== 'drafts');
+    const { visible } = visibleMessages(all);
+    const last = visible[visible.length - 1];
+    const withCopies = (m: MessageListRow | undefined): MessageListRow[] =>
+      !m ? [] : m.message_id ? all.filter((x) => x.message_id === m.message_id) : [m];
+    switch (action) {
+      case 'markRead':
+      case 'unflag':
+        return all;
+      case 'markUnread':
+        // Comme dans les clients usuels : le dernier message reçu redevient non lu.
+        return withCopies([...visible].reverse().find((m) => m.direction === 'in') ?? last);
+      case 'flag':
+        return withCopies(last);
+      case 'archive':
+        return all.filter((m) => m.folder_role === 'inbox');
+      case 'trash':
+        return all.filter((m) => m.folder_role !== 'trash');
+      case 'spam':
+        return all.filter((m) => m.folder_role !== 'spam' && m.folder_role !== 'sent' && m.folder_role !== 'trash');
+      case 'moveToInbox': {
+        // Les messages reçus encore visibles d'abord (archive) ; à défaut ceux de la corbeille ou des indésirables.
+        const candidates = visible.filter((m) => m.folder_role !== 'inbox' && m.folder_role !== 'sent');
+        const received = candidates.filter((m) => m.direction === 'in');
+        return received.length ? received : candidates;
+      }
+    }
+  }
+
+  private async apply(targets: MessageListRow[], action: ActionName): Promise<void> {
+    if (targets.length === 0) return;
+    const flag = FLAG_ACTIONS[action];
+    const work = flag ? this.applyFlag(targets, flag) : this.applyMove(targets, MOVE_TARGETS[action] ?? 'inbox');
+    await this.settle(work, targets[0]?.account_id ?? '');
+  }
+
+  /** Attend le serveur un temps raisonnable ; au-delà, l'opération continue seule et une erreur tardive s'affiche sur le compte. */
+  private async settle(work: Promise<void>, accountId: Id): Promise<void> {
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<'late'>((resolve) => {
+      timer = setTimeout(() => resolve('late'), this.ctx.config.tuning.actionWaitMs);
+    });
+    try {
+      const outcome = await Promise.race([work.then(() => 'done' as const), late]);
+      if (outcome === 'late') {
+        work.catch((err: unknown) => {
+          this.ctx.log.warn({ accountId, err: errorMessage(err) }, 'action annulée après coup');
+          this.ctx.accounts.setStatus(accountId, { error: errorMessage(err) });
+        });
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private groupByFolder(rows: MessageListRow[]): Map<Id, MessageListRow[]> {
+    const groups = new Map<Id, MessageListRow[]>();
+    for (const r of rows) {
+      const list = groups.get(r.folder_id);
+      if (list) list.push(r);
+      else groups.set(r.folder_id, [r]);
+    }
+    return groups;
+  }
+
+  /** Lance un travail par groupe ; toutes les erreurs sont traitées, la première est renvoyée à l'appelant. */
+  private async all(jobs: Array<Promise<void>>): Promise<void> {
+    const results = await Promise.allSettled(jobs);
+    const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+    if (failed) throw failed.reason;
+  }
+
+  private async applyFlag(rows: MessageListRow[], flag: { column: 'seen' | 'flagged'; flag: string; value: 0 | 1 }): Promise<void> {
+    const { db, pipeline, sync } = this.ctx;
+    const targets = rows.filter((r) => r[flag.column] !== flag.value);
+    if (targets.length === 0) return;
+    const set = prep(db, `UPDATE messages SET ${flag.column} = ? WHERE id = ?`);
+    pipeline.change(targets.map((r) => r.id), 'flags', () => {
+      for (const r of targets) set.run(flag.value, r.id);
+    });
+    await this.all(
+      [...this.groupByFolder(targets)].map(async ([folderId, group]) => {
+        const folder = this.ctx.accounts.folderRow(folderId);
+        const ids = group.map((r) => r.id);
+        sync.markPending(folder.account_id, ids);
+        try {
+          await sync.withMailbox(folder.account_id, folder.path, {}, async (client) => {
+            const uids: number[] = [];
+            for (const r of group) uids.push(await this.ctx.bodies.resolveUid(client, r));
+            const ok = flag.value
+              ? await client.messageFlagsAdd(uids, [flag.flag], { uid: true })
+              : await client.messageFlagsRemove(uids, [flag.flag], { uid: true });
+            if (!ok) throw upstream('Le serveur a refusé la modification.');
+          });
+        } catch (err) {
+          pipeline.change(ids, 'flags', () => {
+            for (const r of group) set.run(r[flag.column], r.id);
+          });
+          throw err;
+        } finally {
+          sync.clearPending(folder.account_id, ids);
+        }
+      }),
+    );
+  }
+
+  private async targetFolder(accountId: Id, role: FolderRole): Promise<FolderRow> {
+    // Gmail n'a pas de dossier d'archive : archiver, c'est ne garder que « Tous les messages ».
+    if (role === 'archive') {
+      const found = folderByRole(this.ctx, accountId, 'archive') ?? folderByRole(this.ctx, accountId, 'all');
+      if (found) return found;
+    }
+    return folderByRole(this.ctx, accountId, role) ?? this.ctx.sync.ensureRoleFolder(accountId, role);
+  }
+
+  private async applyMove(rows: MessageListRow[], role: FolderRole): Promise<void> {
+    await this.all([...this.groupByFolder(rows)].map(([folderId, group]) => this.moveGroup(folderId, group, role)));
+  }
+
+  private async moveGroup(folderId: Id, group: MessageListRow[], role: FolderRole): Promise<void> {
+    const { db, pipeline, sync } = this.ctx;
+    const source = this.ctx.accounts.folderRow(folderId);
+    const target = await this.targetFolder(source.account_id, role);
+    if (target.id === source.id) return;
+    const ids = group.map((r) => r.id);
+    const place = prep(db, 'UPDATE messages SET folder_id = ?, uid = ? WHERE id = ?');
+    sync.markPending(source.account_id, ids);
+    try {
+      pipeline.change(ids, 'moved', () => {
+        for (const id of ids) place.run(target.id, pipeline.nextPlaceholderUid(), id);
+      });
+      let uidMap: Map<number, number> | undefined;
+      const uids = new Map<Id, number>();
+      try {
+        await sync.withMailbox(source.account_id, source.path, {}, async (client) => {
+          for (const r of group) uids.set(r.id, await this.ctx.bodies.resolveUid(client, r));
+          const moved = await client.messageMove([...uids.values()], target.path, { uid: true });
+          if (!moved) throw upstream('Le serveur a refusé le déplacement.');
+          uidMap = moved.uidMap;
+        });
+      } catch (err) {
+        pipeline.change(ids, 'moved', () => {
+          for (const r of group) place.run(source.id, r.uid, r.id);
+        });
+        throw err;
+      }
+      const orphans: Id[] = [];
+      db.transaction(() => {
+        for (const r of group) {
+          const uid = uidMap?.get(uids.get(r.id) ?? 0);
+          if (uid) {
+            // La synchro a pu enregistrer le message dans son nouveau dossier avant nous : notre ligne l'emporte.
+            const twin = prep(db, 'SELECT id FROM messages WHERE folder_id = ? AND uid = ? AND id <> ?').get(target.id, uid, r.id) as { id: Id } | undefined;
+            if (twin) prep(db, 'DELETE FROM messages WHERE id = ?').run(twin.id);
+            place.run(target.id, uid, r.id);
+          } else if (!r.message_id && target.sync_enabled) {
+            // Ni UID annoncé, ni Message-ID : la synchro du dossier cible le retrouvera comme nouveau.
+            orphans.push(r.id);
+          }
+        }
+      })();
+      pipeline.remove(orphans);
+      if (!uidMap && target.sync_enabled) sync.request(source.account_id);
+    } finally {
+      sync.clearPending(source.account_id, ids);
+    }
+  }
+}
