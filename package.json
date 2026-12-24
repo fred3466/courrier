@@ -3,14 +3,12 @@
   "private": true,
   "version": "0.1.0",
   "description": "Client e-mail unifié, auto-hébergé : conversations, libellés à règles, priorités et chaleur",
-  "type": "module",
-  "workspaces": ["shared", "server", "web"],
   "scripts": {
-    "test": "npm run test --workspaces --if-present",
-    "typecheck": "npm run typecheck --workspaces --if-present",
-    "build": "npm run build -w web && npm run build -w server",
-    "start": "npm run start -w server",
-    "dev": "npm run dev -w server"
+    "setup": "npm --prefix shared install && npm --prefix server install && npm --prefix web install",
+    "test": "npm --prefix shared test && npm --prefix server test && npm --prefix web test",
+    "typecheck": "npm --prefix shared run typecheck && npm --prefix server run typecheck && npm --prefix web run typecheck",
+    "build": "npm --prefix web run build && npm --prefix server run build",
+    "start": "npm --prefix server start"
   },
   "engines": { "node": ">=22" }
 }
