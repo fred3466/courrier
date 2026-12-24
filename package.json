@@ -1,0 +1,16 @@
+{
+  "name": "courrier",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Client e-mail unifié, auto-hébergé : conversations, libellés à règles, priorités et chaleur",
+  "type": "module",
+  "workspaces": ["shared", "server", "web"],
+  "scripts": {
+    "test": "npm run test --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "build": "npm run build -w web && npm run build -w server",
+    "start": "npm run start -w server",
+    "dev": "npm run dev -w server"
+  },
+  "engines": { "node": ">=22" }
+}
