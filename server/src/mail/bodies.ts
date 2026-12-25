@@ -8,8 +8,9 @@ import type { AppContext } from '../context';
 import { prep } from '../db/index';
 import { attachmentsOf, bodyPartsOf, type FolderRow, type MessageRow } from '../db/rows';
 import { ApiError, notFound } from '../errors';
-import { errorMessage, newId } from '../util';
+import { newId, removeQuietly, renameWithRetry } from '../util';
 import { decodePart, htmlToText, makeSnippet } from './mime';
+import { findByMessageId } from './safe-imap';
 
 const MAX_BODY_BYTES = 6 * 1024 * 1024;
 const LARGE_ATTACHMENT_BYTES = 1024 * 1024;
@@ -43,8 +44,7 @@ export class BodyService {
   async resolveUid(client: ImapFlow, row: Pick<MessageRow, 'id' | 'uid' | 'message_id' | 'folder_id'>): Promise<number> {
     if (row.uid > 0) return row.uid;
     if (row.message_id) {
-      const found = await client.search({ header: { 'message-id': row.message_id } }, { uid: true });
-      const uid = Array.isArray(found) ? found[found.length - 1] : undefined;
+      const uid = (await findByMessageId(client, row.message_id)).pop();
       if (uid) {
         if (!prep(this.ctx.db, 'SELECT 1 FROM messages WHERE folder_id = ? AND uid = ?').get(row.folder_id, uid)) {
           prep(this.ctx.db, 'UPDATE messages SET uid = ? WHERE id = ?').run(uid, row.id);
@@ -145,9 +145,9 @@ export class BodyService {
         const tmp = `${file}.${newId()}.tmp`;
         try {
           await streamPipeline(res.content, fs.createWriteStream(tmp));
-          fs.renameSync(tmp, file);
+          await renameWithRetry(tmp, file);
         } finally {
-          fs.rmSync(tmp, { force: true });
+          removeQuietly(tmp);
         }
       },
     );
@@ -158,11 +158,8 @@ export class BodyService {
   forget(messageIds: Id[]): void {
     if (!fs.existsSync(this.cacheDir)) return;
     for (const id of messageIds) {
-      try {
-        fs.rmSync(path.join(this.cacheDir, id), { recursive: true, force: true });
-      } catch (err) {
-        this.ctx.log.warn({ err: errorMessage(err) }, 'cache de pièce jointe non supprimé');
-      }
+      const dir = path.join(this.cacheDir, id);
+      if (fs.existsSync(dir) && !removeQuietly(dir)) this.ctx.log.warn('cache de pièce jointe non supprimé');
     }
   }
 
@@ -173,7 +170,7 @@ export class BodyService {
       const full = path.join(this.cacheDir, dir);
       try {
         const files = fs.readdirSync(full).map((f) => fs.statSync(path.join(full, f)));
-        if (files.every((s) => now - Math.max(s.mtimeMs, s.atimeMs) > CACHE_TTL_MS)) fs.rmSync(full, { recursive: true, force: true });
+        if (files.every((s) => now - Math.max(s.mtimeMs, s.atimeMs) > CACHE_TTL_MS)) removeQuietly(full);
       } catch {
         // Entrée illisible : sans gravité.
       }

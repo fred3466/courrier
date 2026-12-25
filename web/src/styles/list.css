@@ -105,12 +105,13 @@
   --pad-y: 8px;
   --avatar: 38px;
   --stripe: 5px;
+  --preview-lh: 1.4;
   position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   align-items: center;
   padding: var(--pad-y) 12px calc(var(--pad-y) + 1px) 14px;
-  background: var(--row-read);
+  background: var(--row-bg, var(--row-read));
   cursor: pointer;
   touch-action: pan-y;
   user-select: none;
@@ -118,6 +119,7 @@
 }
 
 .row.density-compact {
+  --preview-lh: 1.3;
   --pad-y: 4px;
   --avatar: 30px;
 }
@@ -159,6 +161,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
+  font-size: calc(0.9375rem * var(--k, 1));
   line-height: 1.32;
 }
 
@@ -166,7 +169,6 @@
   min-width: 0;
   overflow: hidden;
   color: var(--ink-2);
-  font-size: 0.9375rem;
   font-weight: 550;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -185,7 +187,7 @@
   align-items: center;
   gap: 5px;
   color: var(--ink-2);
-  font-size: 0.875rem;
+  font-size: calc(0.875rem * var(--k, 1));
   line-height: 1.36;
 }
 
@@ -222,9 +224,9 @@
   min-width: 0;
   overflow: hidden;
   color: var(--ink-3);
-  font-size: 0.8125rem;
+  font-size: calc(0.8125rem * var(--k, 1));
   font-stretch: 92%;
-  line-height: 1.4;
+  line-height: var(--preview-lh);
   word-break: break-word;
 }
 
@@ -293,6 +295,164 @@
   color: var(--ink-3);
 }
 
+.density-compact .row-icons {
+  min-height: 0;
+}
+
+.density-compact :is(.row-line1, .row-secondary) {
+  line-height: 1.25;
+}
+
+.density-compact .row-foot {
+  margin-top: 1px;
+}
+
+/* « +2 » suit le nom au lieu d'être poussé à droite. */
+.row-subject:has(+ .row-extra) {
+  flex: 0 1 auto;
+}
+
+.row-extra ~ .row-icons {
+  margin-left: auto;
+}
+
+/* Sur un fond choisi, l'aperçu reste en retrait, lu ou non. */
+.row.has-surface .row-preview {
+  color: var(--ink-3);
+}
+
+.row-prio:empty {
+  display: none;
+}
+
+.row-extra {
+  flex: none;
+  color: var(--ink-3);
+  font-size: 0.75rem;
+  font-weight: 550;
+}
+
+/* Colonne de droite : étoile, date et taille à côté des deux premières lignes ; la troisième reprend toute la largeur. */
+.row-main.has-side {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-auto-rows: auto;
+  column-gap: 8px;
+}
+
+.has-side > :nth-child(1) {
+  grid-area: 1 / 1;
+}
+
+.has-side > :nth-child(2) {
+  grid-area: 2 / 1;
+}
+
+.has-side > .row-line1,
+.has-side > .row-secondary,
+.has-side > .row-foot {
+  min-width: 0;
+}
+
+.has-side > :nth-child(3):not(.row-side) {
+  grid-area: 3 / 1 / auto / -1;
+}
+
+.has-side > .row-side {
+  grid-area: 1 / 2 / span 2 / auto;
+}
+
+.row-side {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  color: var(--ink-3);
+  font-size: calc(0.75rem * 0.92);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+.row-side-icons {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+/* L'étoile se touche sur 44 px sans rien écarter autour d'elle. */
+.row-star {
+  position: relative;
+  color: var(--ink-3);
+}
+
+.row-star::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  right: -12px;
+  width: 48px;
+  height: 46px;
+  transform: translateY(-50%);
+}
+
+.row-star.is-on {
+  color: #d99406;
+}
+
+/* Onglets collés au bord supérieur : compte à gauche, taille à droite. */
+.row.has-tabs {
+  padding-top: calc(var(--pad-y) + 13px);
+}
+
+.row-tabs {
+  position: absolute;
+  top: 0;
+  right: 12px;
+  left: 14px;
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.625rem;
+  line-height: 14px;
+}
+
+.row.color-stripe > .row-tabs {
+  left: 18px;
+}
+
+.row-tab {
+  min-width: 0;
+  overflow: hidden;
+  padding: 0 5px;
+  border-radius: 0 0 3px 3px;
+  font-weight: 550;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row-tab.is-size {
+  flex: none;
+  min-width: 44px;
+  margin-left: auto;
+  background: color-mix(in srgb, var(--ink) 24%, var(--surface));
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.row-corner {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 13px;
+  height: 13px;
+  clip-path: polygon(0 0, 100% 0, 0 100%);
+}
+
+.row.color-stripe > .row-corner {
+  left: var(--stripe);
+}
+
 .is-flag {
   color: #d99406;
 }
@@ -314,7 +474,7 @@
 /* Non lu : fond plein, encre pleine, graisse, couleur élargie. */
 .row.is-unread {
   --stripe: 9px;
-  background: var(--surface);
+  background: var(--row-bg, var(--surface));
 }
 
 .is-unread .row-primary {
@@ -356,11 +516,11 @@
 }
 
 .row.color-background {
-  background: color-mix(in srgb, var(--c) 15%, var(--row-read));
+  background: color-mix(in srgb, var(--c) 15%, var(--row-bg, var(--row-read)));
 }
 
 .row.color-background.is-unread {
-  background: color-mix(in srgb, var(--c) 30%, var(--surface));
+  background: color-mix(in srgb, var(--c) 30%, var(--row-bg, var(--surface)));
 }
 
 .row.color-background .avatar:not(.is-checked) {

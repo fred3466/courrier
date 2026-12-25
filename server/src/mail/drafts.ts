@@ -6,22 +6,32 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pipeline as streamPipeline } from 'node:stream/promises';
-import type { Readable } from 'node:stream';
+import { Readable } from 'node:stream';
+import type { ImapFlow } from 'imapflow';
 import type { Address, AttachmentMeta, Draft, DraftInput, Id, MessageSummary, ReplyMode } from '@courrier/shared';
 import type { AppContext } from '../context';
 import { prep } from '../db/index';
-import { attachmentsOf, fromOf, type AccountRow, type DraftAttachmentRow, type DraftRow, type MessageRow } from '../db/rows';
+import { attachmentsOf, fromOf, type AccountRow, type DraftAttachmentRow, type DraftRow, type FolderRow, type MessageRow } from '../db/rows';
 import { ApiError, conflict, invalid, notFound, upstream } from '../errors';
 import { addressList, asObject, isEmail, optEnum, optString, reqString } from '../http/validate';
-import { errorMessage, newId, parseJson, sleep, toIso } from '../util';
+import { errorMessage, newId, parseJson, removeQuietly, sleep, toIso } from '../util';
 import { buildMime, newMessageId, quote, replyReferences, replySubject, signatureBlock, uniqueAddresses, type Outgoing } from './compose';
 import { classifyError, createSmtpTransport } from './connect';
 import { makeSnippet } from './mime';
 import { folderByRole, type NewMessage } from './pipeline';
+import { expungeOnly, findByMessageId, moveMessages } from './safe-imap';
 import { sanitizeMailHtml } from './sanitize';
 
 const MODES: readonly ReplyMode[] = ['new', 'reply', 'replyAll', 'forward'];
 const MAX_BODY = 5_000_000;
+/** Marque les brouillons déposés par Courrier : seuls ceux-là peuvent être effacés définitivement du serveur. */
+const DRAFT_HEADER = 'x-courrier-draft';
+
+interface Refused {
+  addresses: string[];
+  /** Première réponse du serveur. */
+  reason: string;
+}
 
 export class DraftService {
   private readonly timers = new Map<Id, NodeJS.Timeout>();
@@ -245,7 +255,7 @@ export class DraftService {
     const remote = this.remoteRow(row);
     if (row.origin === 'remote' && remote) {
       // Il n'existe que là-bas : s'il ne peut pas y être supprimé, on le dit.
-      await this.deleteRemote(remote);
+      await this.deleteRemote(remote, id);
       this.deleteLocal(id);
       return;
     }
@@ -253,7 +263,7 @@ export class DraftService {
     const latest = this.find(id);
     const copy = latest ? this.remoteRow(latest) : undefined;
     this.deleteLocal(id);
-    if (copy) this.inBackground(this.deleteRemote(copy), 'copie distante du brouillon non supprimée');
+    if (copy) this.inBackground(this.deleteRemote(copy, id), 'copie distante du brouillon non supprimée');
   }
 
   /** Supprime un brouillon de la base (et ses fichiers), sans toucher au serveur. */
@@ -264,7 +274,7 @@ export class DraftService {
     if (!row) return;
     prep(this.ctx.db, 'INSERT OR IGNORE INTO draft_tombstones (draft_id, created_at) VALUES (?, ?)').run(id, toIso(this.ctx.now()));
     prep(this.ctx.db, 'DELETE FROM drafts WHERE id = ?').run(id);
-    fs.rmSync(this.dir(id), { recursive: true, force: true });
+    removeQuietly(this.dir(id));
     this.ctx.bus.publish({ type: 'draft.removed', id });
     this.announceConversation(row.conversation_id);
   }
@@ -335,7 +345,7 @@ export class DraftService {
       this.changed(id);
       return { id: attachmentId, filename, contentType: upload.contentType, size, inline: false };
     } catch (err) {
-      fs.rmSync(file, { force: true });
+      removeQuietly(file);
       throw err;
     }
   }
@@ -347,7 +357,7 @@ export class DraftService {
     if (!row) throw notFound('Pièce jointe');
     prep(this.ctx.db, 'DELETE FROM draft_attachments WHERE id = ?').run(attachmentId);
     prep(this.ctx.db, 'UPDATE drafts SET remote_dirty = 1, updated_at = ? WHERE id = ?').run(toIso(this.ctx.now()), id);
-    fs.rmSync(row.path, { force: true });
+    removeQuietly(row.path);
     this.changed(id);
   }
 
@@ -398,33 +408,74 @@ export class DraftService {
     prep(db, 'UPDATE drafts SET remote_dirty = 0 WHERE id = ? AND updated_at = ?').run(id, row.updated_at);
     if (previous) {
       prep(db, 'UPDATE drafts SET remote_message_id = NULL WHERE id = ? AND remote_message_id = ?').run(id, previous.id);
-      await this.deleteRemote(previous).catch((err: unknown) => this.ctx.log.warn({ err: errorMessage(err) }, 'ancienne version du brouillon non supprimée'));
+      await this.deleteRemote(previous, id).catch((err: unknown) => this.ctx.log.warn({ err: errorMessage(err) }, 'ancienne version du brouillon non supprimée'));
     }
     if (!this.find(id)) {
       // Supprimé ou envoyé entre-temps : la copie que l'on vient de déposer est de trop.
-      if (done.uid) {
-        await this.ctx.sync.withMailbox(account.id, folder.path, {}, (client) => client.messageDelete([done.uid as number], { uid: true }));
-      }
+      // Sans UID annoncé, la synchro la retrouvera et l'écartera (draft_tombstones).
+      if (done.uid) await this.discardRemote({ accountId: account.id, folder, draftId: id, resolve: async () => done.uid as number });
+      else this.ctx.sync.request(account.id);
       return;
     }
     // La synchro du dossier Brouillons reliera la nouvelle copie (en-tête X-Courrier-Draft).
     this.ctx.sync.request(account.id);
   }
 
-  /** Efface un brouillon du serveur (définitivement : c'est une version remplacée, envoyée ou jetée) puis de la base. */
-  private async deleteRemote(message: MessageRow): Promise<void> {
-    const folder = this.ctx.accounts.folderRow(message.folder_id);
-    await this.ctx.sync.withMailbox(message.account_id, folder.path, {}, async (client) => {
-      let uid: number;
-      try {
-        uid = await this.ctx.bodies.resolveUid(client, message);
-      } catch {
-        return; // Déjà absent.
-      }
-      const ok = await client.messageDelete([uid], { uid: true });
-      if (!ok) throw upstream('Le serveur a refusé de supprimer le brouillon.');
+  /** Retire un brouillon du serveur (version remplacée, envoyée ou jetée) puis de la base. */
+  private async deleteRemote({ id }: Pick<MessageRow, 'id'>, draftId: Id): Promise<void> {
+    const message = prep(this.ctx.db, 'SELECT * FROM messages WHERE id = ?').get(id) as MessageRow | undefined;
+    if (!message) return;
+    await this.discardRemote({
+      accountId: message.account_id,
+      folder: this.ctx.accounts.folderRow(message.folder_id),
+      draftId,
+      resolve: (client) => this.ctx.bodies.resolveUid(client, message).catch((err: unknown) => {
+        if (err instanceof ApiError && err.status === 404) return null; // Déjà absent.
+        throw err;
+      }),
     });
     this.ctx.pipeline.remove([message.id], { keepLocalDrafts: true });
+  }
+
+  /**
+   * Seule une copie déposée par Courrier (en-tête X-Courrier-Draft de ce brouillon, relu sur le serveur) est effacée pour de bon.
+   * Un brouillon écrit dans un autre logiciel part à la corbeille : son texte d'origine reste récupérable.
+   */
+  private async discardRemote(target: { accountId: Id; folder: FolderRow; draftId: Id; resolve: (client: ImapFlow) => Promise<number | null> }): Promise<void> {
+    const { sync } = this.ctx;
+    const { accountId, folder, draftId } = target;
+    type Outcome = { done: true } | { done: false; ours: boolean };
+    const attempt = (trash: FolderRow | undefined): Promise<Outcome & { trashUid?: number }> =>
+      sync.withMailbox(accountId, folder.path, {}, async (client) => {
+        const uid = await target.resolve(client);
+        const head = uid ? await client.fetchOne(String(uid), { uid: true, headers: [DRAFT_HEADER] }, { uid: true }) : false;
+        if (!uid || !head) return { done: true };
+        const ours = new RegExp(`^${DRAFT_HEADER}:\\s*(\\S+)`, 'im').exec(head.headers?.toString('latin1') ?? '')?.[1] === draftId;
+        // Gmail garde dans « Tous les messages » ce qu'on efface d'un dossier : tout passe par sa corbeille.
+        const gmail = client.capabilities.has('X-GM-EXT-1');
+        if (ours && !gmail) {
+          await expungeOnly(client, [uid]);
+          return { done: true };
+        }
+        if (!trash) return { done: false, ours };
+        const moved = await moveMessages(client, [uid], trash.path);
+        if (moved.error) throw moved.error;
+        const trashUid = ours ? moved.uidMap.get(uid) : undefined;
+        return { done: true, ...(trashUid ? { trashUid } : {}) };
+      });
+    let trash = folderByRole(this.ctx, accountId, 'trash');
+    let outcome = await attempt(trash);
+    if (!outcome.done) {
+      trash = await sync.ensureRoleFolder(accountId, 'trash');
+      outcome = await attempt(trash);
+    }
+    if (outcome.trashUid && trash) {
+      const uid = outcome.trashUid;
+      await sync.withMailbox(accountId, trash.path, { uidValidity: null }, async (client) => {
+        const head = await client.fetchOne(String(uid), { uid: true, headers: [DRAFT_HEADER] }, { uid: true });
+        if (head && (head.headers?.toString('latin1') ?? '').includes(draftId)) await expungeOnly(client, [uid]);
+      });
+    }
   }
 
   /** Appelé dans la transaction d'ingestion pour chaque message du dossier Brouillons. */
@@ -435,7 +486,7 @@ export class DraftService {
       const previous = this.remoteRow(own);
       prep(db, 'UPDATE drafts SET remote_message_id = ? WHERE id = ?').run(messageId, own.id);
       if (previous && previous.id !== messageId) {
-        setImmediate(() => this.inBackground(this.deleteRemote(previous), 'ancienne version du brouillon non supprimée'));
+        setImmediate(() => this.inBackground(this.deleteRemote(previous, own.id), 'ancienne version du brouillon non supprimée'));
       }
       return;
     }
@@ -443,7 +494,7 @@ export class DraftService {
     if (!m) return;
     if (courrierDraftId && prep(db, 'SELECT 1 FROM draft_tombstones WHERE draft_id = ?').get(courrierDraftId)) {
       // Envoyé ou jeté avant que la synchro n'ait relié sa copie distante : celle-ci n'a plus lieu d'être.
-      setImmediate(() => this.inBackground(this.deleteRemote(m), 'copie distante du brouillon non supprimée'));
+      setImmediate(() => this.inBackground(this.deleteRemote(m, courrierDraftId), 'copie distante du brouillon non supprimée'));
       return;
     }
     const refs = parseJson<string[]>(m.refs_json, []);
@@ -481,7 +532,7 @@ export class DraftService {
     if (row.origin === 'remote' || (!keepLocal && untouched)) {
       // Disparu du serveur : supprimé, repris ou envoyé depuis un autre logiciel.
       prep(db, 'DELETE FROM drafts WHERE id = ?').run(row.id);
-      fs.rmSync(this.dir(row.id), { recursive: true, force: true });
+      removeQuietly(this.dir(row.id));
       return row.id;
     }
     prep(db, 'UPDATE drafts SET remote_message_id = NULL WHERE id = ?').run(row.id);
@@ -528,16 +579,28 @@ export class DraftService {
     this.publish(id);
 
     let copy: Buffer;
+    let refused: Refused = { addresses: [], reason: '' };
+    // Vrai dès que le message entier est parti : sans réponse ensuite, impossible de savoir s'il a été accepté.
+    let handedOver = false;
     const transport = createSmtpTransport(this.ctx.accounts.smtpEndpoint(account), this.ctx.accounts.credentials(account), this.ctx.config.tuning.connectTimeoutMs);
     try {
       const raw = await buildMime(mail, { keepBcc: false });
       copy = await buildMime(this.outgoing(row, account, mail.messageId), { keepBcc: true });
-      await transport.sendMail({ envelope: { from: account.email, to: recipients.map((a) => a.address) }, raw });
+      const stream = Readable.from([raw]);
+      stream.on('end', () => {
+        handedOver = true;
+      });
+      const info = (await transport.sendMail({ envelope: { from: account.email, to: recipients.map((a) => a.address) }, raw: stream })) as {
+        rejected?: unknown[];
+        rejectedErrors?: Array<{ response?: string }>;
+      };
+      refused = { addresses: (info.rejected ?? []).map(String), reason: String(info.rejectedErrors?.[0]?.response ?? '').slice(0, 300) };
     } catch (err) {
       const known = classifyError(err, this.ctx.accounts.smtpEndpoint(account));
       const e = err as { responseCode?: number; response?: string };
-      const message =
-        known.code !== 'auth' && typeof e.responseCode === 'number'
+      const message = handedOver && typeof e.responseCode !== 'number'
+        ? "Le serveur n'a pas confirmé l'envoi : le message est peut-être déjà parti. Vérifiez auprès du destinataire (ou dans « Envoyés ») avant de renvoyer."
+        : known.code !== 'auth' && typeof e.responseCode === 'number'
           ? `Le serveur a refusé le message : ${String(e.response ?? '').slice(0, 300)}`
           : known.message;
       prep(db, "UPDATE drafts SET status = 'error', error = ? WHERE id = ?").run(message, id);
@@ -548,14 +611,14 @@ export class DraftService {
     }
     // Accepté : à partir d'ici, plus rien ne doit faire croire à un échec.
     try {
-      this.finishSend(row, account, mail, copy);
+      this.finishSend(row, account, mail, copy, refused);
     } catch (err) {
       this.ctx.log.error({ err: errorMessage(err) }, "message envoyé, mais suites de l'envoi incomplètes");
       this.deleteLocal(id);
     }
   }
 
-  private finishSend(row: DraftRow, account: AccountRow, mail: Outgoing, copy: Buffer): void {
+  private finishSend(row: DraftRow, account: AccountRow, mail: Outgoing, copy: Buffer, refused: Refused): void {
     const { db, pipeline, accounts, bus } = this.ctx;
     const remote = this.remoteRow(this.row(row.id));
     const attachments = this.attachmentRows(row.id);
@@ -610,11 +673,12 @@ export class DraftService {
     }
 
     // 3. Copie dans Envoyés, sauf si le fournisseur s'en charge.
-    this.inBackground(this.storeSentCopy(account, sentId, copy), "copie dans « Envoyés » impossible : le message n'y figure que dans Courrier");
+    this.inBackground(this.storeSentCopy(account, sentId, copy, mail.messageId), "copie dans « Envoyés » impossible : le message n'y figure que dans Courrier");
 
     // 4. Le brouillon a vécu, ici et sur le serveur.
-    this.deleteLocal(row.id);
-    if (remote) this.inBackground(this.deleteRemote(remote), 'copie distante du brouillon non supprimée');
+    if (refused.addresses.length) this.keepForRefused(row.id, mail, refused);
+    else this.deleteLocal(row.id);
+    if (remote) this.inBackground(this.deleteRemote(remote, row.id), 'copie distante du brouillon non supprimée');
 
     bus.emitInternal({
       type: 'message.sent',
@@ -625,7 +689,19 @@ export class DraftService {
     });
   }
 
-  private async storeSentCopy(account: AccountRow, sentId: Id | null, raw: Buffer): Promise<void> {
+  /** Parti pour les uns, refusé pour les autres : le brouillon reste, adressé aux seuls refusés, pour ne rien renvoyer deux fois. */
+  private keepForRefused(id: Id, mail: Outgoing, refused: Refused): void {
+    const lost = new Set(refused.addresses.map((a) => a.toLowerCase()));
+    const only = (list: Address[]): string => JSON.stringify(list.filter((a) => lost.has(a.address.toLowerCase())));
+    const error = `Message envoyé, sauf à ${refused.addresses.join(', ')} : adresse refusée par le serveur${refused.reason ? ` (${refused.reason})` : ''}. Ce brouillon ne vise plus que les adresses refusées.`;
+    prep(this.ctx.db, "UPDATE drafts SET to_json = ?, cc_json = ?, bcc_json = ?, status = 'error', error = ?, updated_at = ? WHERE id = ?").run(
+      only(mail.to), only(mail.cc), only(mail.bcc), error, toIso(this.ctx.now()), id,
+    );
+    this.publish(id);
+    this.ctx.overview.schedule();
+  }
+
+  private async storeSentCopy(account: AccountRow, sentId: Id | null, raw: Buffer, messageId: string): Promise<void> {
     if (!this.ctx.accounts.needsSentCopy(account)) {
       this.ctx.sync.request(account.id);
       return;
@@ -636,6 +712,11 @@ export class DraftService {
       if (this.stopped) return;
       try {
         const folder = folderByRole(this.ctx, account.id, 'sent') ?? (await this.ctx.sync.ensureRoleFolder(account.id, 'sent'));
+        // Essai précédent coupé en route : la copie est peut-être déjà rangée.
+        if (delay && (await this.ctx.sync.withMailbox(account.id, folder.path, { readOnly: true }, (client) => findByMessageId(client, messageId))).length) {
+          this.ctx.sync.request(account.id);
+          return;
+        }
         const done = await this.ctx.sync.run(account.id, (client) => client.append(folder.path, raw, ['\\Seen']));
         if (!done) throw upstream('Le serveur a refusé la copie.');
         const { db } = this.ctx;
@@ -672,6 +753,9 @@ export class DraftService {
     prep(this.ctx.db, "UPDATE drafts SET status = 'error', error = ? WHERE status = 'sending'").run(
       "Envoi interrompu par l'arrêt du serveur : vérifiez dans « Envoyés » avant de renvoyer.",
     );
+    // Pièces jointes de brouillons disparus, que l'on n'avait pas pu effacer sur le moment.
+    const root = path.join(this.ctx.config.dataDir, 'attachments');
+    if (fs.existsSync(root)) for (const id of fs.readdirSync(root)) if (!this.find(id)) removeQuietly(path.join(root, id));
   }
 
   stop(): void {

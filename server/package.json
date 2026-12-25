@@ -9,7 +9,7 @@
     "dev": "tsx watch src/index.ts",
     "build": "node build.mjs",
     "start": "node dist/index.js",
-    "demo": "COURRIER_DEMO=1 tsx src/index.ts",
+    "demo": "tsx src/index.ts --demo",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },
@@ -19,11 +19,11 @@
   "dependencies": {
     "@courrier/shared": "file:../shared",
     "@fastify/multipart": "^9.0.0",
-    "@fastify/static": "^8.0.0",
-    "better-sqlite3": "^11.5.0",
+    "@fastify/static": "^11.0.0",
+    "better-sqlite3": "^13.2.0",
     "fastify": "^5.1.0",
     "imapflow": "^1.0.170",
-    "nodemailer": "^6.9.16",
+    "nodemailer": "^11.1.0",
     "sanitize-html": "^2.13.1",
     "web-push": "^4.0.0"
   },

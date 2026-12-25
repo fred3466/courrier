@@ -115,6 +115,8 @@ La chaleur dépend de l'heure : elle est **calculée à la lecture**, à partir 
 - Synchro initiale : enveloppes, drapeaux, structure, en-têtes `References`/`In-Reply-To`, taille, sur `syncDays` jours (défaut 90), par lots, du plus récent au plus ancien, avec progression (événements `account.status`).
 - Synchro incrémentale : nouveaux UID (`UIDNEXT`), drapeaux (CONDSTORE/`CHANGEDSINCE` si disponible, sinon relecture des drapeaux de la fenêtre), suppressions (comparaison des UID). `UIDVALIDITY` changé ⇒ resynchronisation complète du dossier.
 - Corps : extrait texte (aperçu) récupéré en arrière-plan ; corps complet et pièces jointes **à la demande**, puis mis en cache.
+- Déplacer et effacer passent par `mail/safe-imap.ts`, jamais par les raccourcis d'ImapFlow. Aucune commande si `UIDVALIDITY` a changé. Seuls nos propres brouillons sont effacés pour de bon.
+- Une adresse peut être ajoutée une fois par serveur (courrier réparti entre deux MX).
 - Actions (lu, suivi, archiver, corbeille, déplacer) : appliquées d'abord en base (interface instantanée), puis sur le serveur IMAP ; en cas d'échec, retour à l'état réel et message d'erreur.
 - Robustesse : reconnexion avec attente progressive, états `offline` / `auth-error` exposés, aucune exception non rattrapée ne doit arrêter le processus.
 - Gmail : extensions `X-GM-THRID` / `X-GM-MSGID` utilisées si présentes (aide au regroupement), jamais requises.
@@ -176,14 +178,15 @@ Agrégats stockés par conversation : nombre de messages, non-lus, dernier messa
 ## 12. Mode démonstration
 
 - Interface : `DemoClient` (données fictives en mémoire, mêmes fonctions `shared/` que le serveur) ; activé par `VITE_DEMO=1` à la construction ou `?demo=1`. Sert d'aperçu sans serveur et de banc d'essai de l'interface.
-- Serveur : `COURRIER_DEMO=1` charge un jeu de données fictif en base, sans aucune connexion IMAP/SMTP.
+- Serveur : `--demo` (ou `COURRIER_DEMO=1`) charge un jeu de données fictif en base, sans aucune connexion IMAP/SMTP.
 
 ## 13. Configuration
 
 | Variable | Défaut | Rôle |
 |---|---|---|
 | `COURRIER_PORT` | `8080` | Port HTTP |
-| `COURRIER_HOST` | `0.0.0.0` | Interface d'écoute |
+| `COURRIER_HOST` | `127.0.0.1` | Interface d'écoute (`0.0.0.0` dans l'image Docker) |
+| `COURRIER_LOG_FILE` | — | Journal dans ce fichier plutôt que sur la sortie standard |
 | `COURRIER_DATA_DIR` | `./data` | Base SQLite, clé, pièces jointes en cache |
 | `COURRIER_SECRET` | — | Clé maîtresse (sinon `data/secret.key`) |
 | `COURRIER_DEMO` | — | `1` = données fictives |

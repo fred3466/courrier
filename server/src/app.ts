@@ -1,6 +1,6 @@
 /** Fabrique de l'application : testable sans port (`app.inject`). */
 import multipart from '@fastify/multipart';
-import Fastify, { type FastifyInstance } from 'fastify';
+import Fastify, { LogController, type FastifyInstance } from 'fastify';
 import { registerAuthRoutes } from './auth/routes';
 import type { Config } from './config';
 import { createContext, type AppContext, type ContextDeps } from './context';
@@ -47,11 +47,13 @@ const MAX_UPLOAD = 40 * 1024 * 1024;
 
 export async function buildApp(config: Config, deps: ContextDeps = {}): Promise<FastifyInstance> {
   const app = Fastify({
-    logger: config.logLevel === 'silent' ? false : { level: config.logLevel },
+    logger: config.logLevel === 'silent' ? false : { level: config.logLevel, ...(config.logFile ? { file: config.logFile } : {}) },
     // Derrière un tunnel ou un mandataire local, l'adresse du client vient de X-Forwarded-For.
     trustProxy: 'loopback, linklocal, uniquelocal',
     bodyLimit: 12 * 1024 * 1024,
     forceCloseConnections: true,
+    // Une ligne par requête noierait le journal, et y laisserait les mots cherchés dans le courrier.
+    logController: new LogController({ disableRequestLogging: !['debug', 'trace'].includes(config.logLevel) }),
   });
   const ctx = createContext(config, app.log, deps);
   app.decorate('ctx', ctx);

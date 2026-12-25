@@ -6,8 +6,9 @@ import { MESSAGE_LIST_COLUMNS, type FolderRow, type MessageListRow } from '../db
 import { invalid, notFound, upstream } from '../errors';
 import { asObject } from '../http/validate';
 import { visibleMessages } from '../organizer/aggregates';
-import { errorMessage } from '../util';
+import { chunk, compactUids, errorMessage } from '../util';
 import { folderByRole } from './pipeline';
+import { moveMessages, type MoveResult } from './safe-imap';
 
 type ActionName = MessageAction['action'];
 
@@ -154,10 +155,13 @@ export class ActionService {
           await sync.withMailbox(folder.account_id, folder.path, {}, async (client) => {
             const uids: number[] = [];
             for (const r of group) uids.push(await this.ctx.bodies.resolveUid(client, r));
-            const ok = flag.value
-              ? await client.messageFlagsAdd(uids, [flag.flag], { uid: true })
-              : await client.messageFlagsRemove(uids, [flag.flag], { uid: true });
-            if (!ok) throw upstream('Le serveur a refusé la modification.');
+            for (const part of chunk(uids, 500)) {
+              const range = compactUids(part);
+              const ok = flag.value
+                ? await client.messageFlagsAdd(range, [flag.flag], { uid: true })
+                : await client.messageFlagsRemove(range, [flag.flag], { uid: true });
+              if (!ok) throw upstream('Le serveur a refusé la modification.');
+            }
           });
         } catch (err) {
           pipeline.change(ids, 'flags', () => {
@@ -196,29 +200,39 @@ export class ActionService {
       pipeline.change(ids, 'moved', () => {
         for (const id of ids) place.run(target.id, pipeline.nextPlaceholderUid(), id);
       });
-      let uidMap: Map<number, number> | undefined;
       const uids = new Map<Id, number>();
+      const giveBack = (rows: MessageListRow[]): void => {
+        pipeline.change(rows.map((r) => r.id), 'moved', () => {
+          for (const r of rows) {
+            const taken = prep(db, 'SELECT 1 FROM messages WHERE folder_id = ? AND uid = ? AND id <> ?').get(source.id, r.uid, r.id);
+            place.run(source.id, taken ? pipeline.nextPlaceholderUid() : r.uid, r.id);
+          }
+        });
+        // Le serveur a le dernier mot : une passe remet la base d'accord avec lui.
+        sync.request(source.account_id);
+      };
+      let result: MoveResult;
       try {
-        await sync.withMailbox(source.account_id, source.path, {}, async (client) => {
+        result = await sync.withMailbox(source.account_id, source.path, { uidValidity: source.uid_validity }, async (client) => {
           for (const r of group) uids.set(r.id, await this.ctx.bodies.resolveUid(client, r));
-          const moved = await client.messageMove([...uids.values()], target.path, { uid: true });
-          if (!moved) throw upstream('Le serveur a refusé le déplacement.');
-          uidMap = moved.uidMap;
+          return moveMessages(client, [...uids.values()], target.path);
         });
       } catch (err) {
-        pipeline.change(ids, 'moved', () => {
-          for (const r of group) place.run(source.id, r.uid, r.id);
-        });
+        giveBack(group);
         throw err;
       }
+      const isMoved = (r: MessageListRow): boolean => result.moved.has(uids.get(r.id) ?? 0);
+      const kept = group.filter((r) => !isMoved(r));
+      if (kept.length) giveBack(kept);
+      const { uidMap } = result;
       const orphans: Id[] = [];
       db.transaction(() => {
-        for (const r of group) {
-          const uid = uidMap?.get(uids.get(r.id) ?? 0);
+        for (const r of group.filter(isMoved)) {
+          const uid = uidMap.get(uids.get(r.id) ?? 0);
           if (uid) {
             // La synchro a pu enregistrer le message dans son nouveau dossier avant nous : notre ligne l'emporte.
             const twin = prep(db, 'SELECT id FROM messages WHERE folder_id = ? AND uid = ? AND id <> ?').get(target.id, uid, r.id) as { id: Id } | undefined;
-            if (twin) prep(db, 'DELETE FROM messages WHERE id = ?').run(twin.id);
+            if (twin) pipeline.remove([twin.id]);
             place.run(target.id, uid, r.id);
           } else if (!r.message_id && target.sync_enabled) {
             // Ni UID annoncé, ni Message-ID : la synchro du dossier cible le retrouvera comme nouveau.
@@ -227,7 +241,8 @@ export class ActionService {
         }
       })();
       pipeline.remove(orphans);
-      if (!uidMap && target.sync_enabled) sync.request(source.account_id);
+      if (uidMap.size < result.moved.size && target.sync_enabled) sync.request(source.account_id);
+      if (result.error) throw result.error;
     } finally {
       sync.clearPending(source.account_id, ids);
     }

@@ -175,6 +175,18 @@ interface Computed {
 
 const iso = (ms: number): string => new Date(ms).toISOString();
 
+const FOLDER_NAMES: Record<FolderRole, string> = {
+  inbox: 'Boîte de réception', sent: 'Envoyés', drafts: 'Brouillons', archive: 'Archives', trash: 'Corbeille', spam: 'Indésirables', all: 'Tous les messages', other: 'Autre',
+};
+
+/** Taille plausible : en-têtes, corps (un courrier HTML pèse bien plus que son texte) et pièces jointes en base64. */
+function messageSize(m: Pick<StoredMessage, 'messageId' | 'bodyText' | 'htmlKind' | 'attachments'>): number {
+  let seed = 0;
+  for (const ch of m.messageId) seed = (seed * 31 + ch.charCodeAt(0)) % 9973;
+  const body = m.htmlKind ? 22_000 + seed * 14 : m.bodyText.length * 3 + (seed % 9) * 700;
+  return 2_600 + body + Math.round(m.attachments.reduce((sum, a) => sum + a.size, 0) * 1.37);
+}
+
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 
 function uniqueAddresses(list: Address[]): Address[] {
@@ -732,6 +744,7 @@ export class DemoClient implements ApiClient {
         muted: conv.muted,
         inInbox: visible.some((m) => m.folderRole === 'inbox'),
         identity: conv.identity,
+        ...(last ? { size: messageSize(last), lastFolder: { accountId: last.accountId, role: last.folderRole, name: FOLDER_NAMES[last.folderRole] } } : {}),
       };
       aggregates.set(conv.id, { conv, all: p.all, visible, status: p.status, summary });
     }
@@ -1027,6 +1040,8 @@ export class DemoClient implements ApiClient {
       hasAttachments: m.attachments.length > 0,
       direction: m.direction,
       labelIds: [...new Set(m.labels.map((l) => l.labelId))].filter((id) => this.labels.has(id)),
+      size: messageSize(m),
+      folderName: FOLDER_NAMES[m.folderRole],
     };
   }
 
@@ -1043,7 +1058,7 @@ export class DemoClient implements ApiClient {
       bodyText: m.bodyText,
       attachments: clone(m.attachments),
       hasRemoteImages: !!m.htmlKind && !remoteImages,
-      size: m.bodyText.length * 2 + m.attachments.reduce((sum, a) => sum + a.size, 0),
+      size: messageSize(m),
     };
   }
 
@@ -1177,7 +1192,7 @@ export class DemoClient implements ApiClient {
   }
 
   async createAccount(input: AccountCreate): Promise<Account> {
-    if (this.accounts.some((a) => a.email.toLowerCase() === input.email.trim().toLowerCase())) {
+    if (this.accounts.some((a) => a.email.toLowerCase() === input.email.trim().toLowerCase() && a.imap.host.toLowerCase() === input.imap.host.toLowerCase())) {
       throw new ApiError('conflict', 'Ce compte est déjà configuré.', 409);
     }
     const account: Account = {
@@ -2067,6 +2082,12 @@ export class DemoClient implements ApiClient {
 
   async listRules(): Promise<Rule[]> {
     return this.respond(clone([...this.rules].sort((a, b) => a.position - b.position)));
+  }
+
+  async reorderRules(ids: Id[]): Promise<void> {
+    const order = (r: Rule): number => (ids.includes(r.id) ? ids.indexOf(r.id) : ids.length + r.position);
+    [...this.rules].sort((a, b) => order(a) - order(b)).forEach((rule, index) => (rule.position = index));
+    return this.respond(undefined);
   }
 
   private rule(id: Id): Rule {

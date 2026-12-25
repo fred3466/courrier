@@ -284,9 +284,11 @@ export async function discoverAccount(rawEmail: unknown, net: NetDeps): Promise<
           result.alternatives = [...(result.alternatives ?? []), ...others.map((o) => o.alternative)];
           result.warnings = [
             ...(result.warnings ?? []),
-            `Ce domaine reçoit son courrier par plusieurs serveurs de natures différentes (${candidates
-              .map((c) => c.description)
-              .join(' ; ')}). Si la connexion échoue, essayez l'une des autres configurations proposées.`,
+            `Ce domaine reçoit son courrier par plusieurs serveurs de natures différentes (${candidates.map((c) => c.description).join(' ; ')}). ${
+              others.some((o) => o.priority === primary.priority)
+                ? "À priorité égale, chaque courrier arrive sur l'un ou sur l'autre : sauf si l'un transmet tout à l'autre, ajoutez cette adresse une fois par serveur."
+                : "Si la connexion échoue, essayez l'une des autres configurations proposées."
+            }`,
           ];
           if (result.confidence === 'high') result.confidence = 'medium';
         }

@@ -189,12 +189,18 @@ export class AccountService {
     throw invalid(parts.join(' '), result);
   }
 
+  /** Nom du domaine ; celui du serveur si l'adresse est déjà là par un autre serveur. */
+  private defaultLabel({ email, imap }: AccountCreate): string {
+    const domain = email.split('@')[1]?.split('.')[0] || email;
+    return this.rows().some((r) => r.label === domain) ? imap.host : domain;
+  }
+
   async create(body: unknown): Promise<Account> {
     const input = this.parseCreate(body);
-    const exists = (): boolean => !!prep(this.ctx.db, 'SELECT 1 FROM accounts WHERE email = ? COLLATE NOCASE').get(input.email);
-    if (exists()) throw conflict(`Le compte ${input.email} est déjà enregistré.`);
+    const exists = (): boolean => !!prep(this.ctx.db, 'SELECT 1 FROM accounts WHERE email = ? COLLATE NOCASE AND imap_host = ? COLLATE NOCASE').get(input.email, input.imap.host);
+    if (exists()) throw conflict(`Le compte ${input.email} sur ${input.imap.host} est déjà enregistré.`);
     await this.verify(input.imap, input.smtp, input);
-    if (exists()) throw conflict(`Le compte ${input.email} est déjà enregistré.`);
+    if (exists()) throw conflict(`Le compte ${input.email} sur ${input.imap.host} est déjà enregistré.`);
 
     const { db } = this.ctx;
     const count = (prep(db, 'SELECT COUNT(*) AS n FROM accounts').get() as { n: number }).n;
@@ -207,7 +213,7 @@ export class AccountService {
            smtp_security, imap_allow_invalid_cert, smtp_allow_invalid_cert, username, auth_kind, secret_enc, signature, sync_days, position, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
-        id, input.email, input.displayName, input.label ?? (input.email.split('@')[1]?.split('.')[0] || input.email),
+        id, input.email, input.displayName, input.label ?? this.defaultLabel(input),
         input.color ?? PALETTE.find((c) => !used.has(c)) ?? PALETTE[count % PALETTE.length] ?? '#2563eb', input.providerId ?? null,
         input.imap.host, input.imap.port, input.imap.security, input.smtp.host, input.smtp.port, input.smtp.security,
         +!!input.imap.allowInvalidCert, +!!input.smtp.allowInvalidCert, input.username, input.authKind, this.ctx.secrets.encrypt(input.password),

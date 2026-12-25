@@ -19,7 +19,7 @@ Aucun changement dans `shared/`. Précisions utiles à l'interface :
 
 # Notes sur le contrat (interface, phase 5)
 
-1. **Ordre des règles** : `Rule.position` existe, mais ni `RuleInput` ni l'API ne permettent de le changer. L'interface affiche l'ordre sans pouvoir le modifier. Une route `POST /rules/reorder` `{ ids }`, comme pour les libellés, suffirait.
+1. **Ordre des règles** : `POST /rules/reorder` `{ ids }` (`reorderRules`, facultatif dans `ApiClient`). Vaut pour le courrier à venir ; ce qui est déjà rangé ne bouge pas.
 2. **Liens profonds** : `/c/<conversation>` et `/l/<libellé>` sont gérés par l'interface. Le champ `url` d'une notification push doit suivre cette forme (`/c/<conversationId>`) ; toute autre origine est ignorée.
 3. **Route absente** : un 404 dont le message commence par « Page » est présenté comme « pas encore disponible sur ce serveur ».
 

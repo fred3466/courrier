@@ -85,6 +85,25 @@ describe('Gmail', () => {
   });
 });
 
+describe('une adresse, deux serveurs (MX de même priorité)', () => {
+  it('deux comptes pour la même adresse : courrier réuni, sans doublon ni conflit', async () => {
+    const mail = (id: string, subject: string) => mime({ id, from: 'x@x.fr', to: PERSO.email, subject, ago: 1, text: subject });
+    const { s, h } = await one({}, { inbox: [mail('a@x.fr', 'Par le premier'), mail('c@x.fr', 'Arrivé aux deux')] });
+    const second = await mailHost(PERSO, { inbox: [mail('b@x.fr', 'Par le second'), mail('c@x.fr', 'Arrivé aux deux')] });
+    hosts.push(second);
+    expect((await s.call('POST', '/accounts', accountInput(h))).status).toBe(409);
+    const other = await s.ok<Account>('POST', '/accounts', { ...accountInput(second), imap: { host: 'localhost', port: second.imap.port, security: 'none' } });
+    expect(other.label).toBe('localhost');
+    await s.app.ctx.sync.settle();
+    expect((await list(s, 'all')).map((m) => m.subject).sort()).toEqual(['Arrivé aux deux', 'Par le premier', 'Par le second']);
+    const both = (await list(s, 'all')).find((m) => m.subject === 'Arrivé aux deux');
+    await s.ok('POST', `/messages/${both?.id}/actions`, { action: 'archive' });
+    expect([h, second].map((x) => x.imap.mailbox('inbox').messages.length)).toEqual([1, 1]);
+    await s.ok('DELETE', `/accounts/${other.id}`);
+    expect((await list(s, 'all')).map((m) => m.subject).sort()).toEqual(['Arrivé aux deux', 'Par le premier']);
+  });
+});
+
 describe('erreurs', () => {
   it('classe les échecs du test de connexion', async () => {
     const h = await mailHost(PERSO, {});

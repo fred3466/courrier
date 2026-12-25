@@ -4,8 +4,11 @@
 - Phase 4 : liste, conversation, libellés, écriture, brouillons, affichage, chaleur.
 - Phase 5 : accès (premier lancement, connexion, déconnexion, session expirée en surcouche), assistant d'ajout de compte, comptes et dossiers, règles et aperçu en direct, notifications, interopérabilité, liens et actions dans une conversation, PWA.
 - « Écrire » est au centre de la barre basse : plus rien ne flotte sur les listes.
+- Affichage des listes personnalisable (`DisplayLook` dans `shared/src/display.ts`) : préréglages Courrier, Classique, Compact et personnels, aperçu à toucher, couleurs lu / non lu par thème, onglets de compte et de taille, ordre des lignes, retour en arrière. Logique : `lib/display.ts`, `lib/look-editor.ts`, `lib/contrast.ts` ; écran : `views/DisplayView.tsx`. Le marqueur de coin existe mais aucun préréglage ne l'active (choix de l'utilisateur).
+- `lib/contrast.ts` recopie quatre couleurs de `base.css` et `layout.css` (`THEME_ROW`) : à modifier ensemble.
 
 ## Commandes
+- `node scripts/display-proof.mjs [url]` : parcours de l'écran d'affichage ; avec l'adresse d'une démo du serveur, vérifie aussi le rechargement.
 - `npm run typecheck`, `npm test`, `npm run build`, `npm run build:demo`
 - `npm run journeys`, `npm run screenshots [-- motif]` : sur `dist-demo/`, à construire avant.
 - `node scripts/server-proof.mjs <url>` : démo du serveur fraîchement lancée (`COURRIER_WEB_DIR` vers `web/dist`).

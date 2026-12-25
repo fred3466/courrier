@@ -81,7 +81,7 @@ export function parseStructure(root: MessageStructureObject | undefined): Parsed
 }
 
 function decodeQuotedPrintable(input: Buffer): Buffer {
-  const text = input.toString('latin1').replace(/[ \t]+(?=\r?\n|$)/g, '').replace(/=\r?\n/g, '');
+  const text = input.toString('latin1').replace(/[ \t]+(\r?\n|$)?/g, (all, end?: string) => end ?? all).replace(/=\r?\n/g, '');
   const out = Buffer.allocUnsafe(text.length);
   let n = 0;
   for (let i = 0; i < text.length; i++) {
@@ -152,17 +152,60 @@ export function decodeEntities(text: string): string {
   });
 }
 
+/** Éléments dont le contenu ne se lit pas. */
+const SILENT = new Set(['style', 'script', 'head', 'title', 'template']);
+const LINE_AFTER = new Set(['p', 'div', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'tr', 'table', 'ul', 'ol', 'blockquote', 'section', 'article', 'header', 'footer']);
+
+/** Texte entre les balises, lu en un seul passage : un courrier hostile ne doit pas pouvoir occuper le serveur. */
+function readHtml(html: string): string {
+  const out: string[] = [];
+  const unclosed = new Set<string>();
+  let i = 0;
+  while (i < html.length) {
+    const lt = html.indexOf('<', i);
+    if (lt < 0) {
+      out.push(html.slice(i).replace(/[ \t\r\n]+/g, ' '));
+      break;
+    }
+    if (lt > i) out.push(html.slice(i, lt).replace(/[ \t\r\n]+/g, ' '));
+    if (html.startsWith('<!--', lt)) {
+      const end = html.indexOf('-->', lt + 4);
+      if (end < 0) break;
+      out.push(' ');
+      i = end + 3;
+      continue;
+    }
+    if (!/[a-z/!?]/i.test(html[lt + 1] ?? '')) {
+      out.push('<');
+      i = lt + 1;
+      continue;
+    }
+    const gt = html.indexOf('>', lt);
+    if (gt < 0) break;
+    i = gt + 1;
+    const [, slash = '', raw = ''] = /^<(\/?)([a-z][a-z0-9]*)/i.exec(html.slice(lt, Math.min(gt, lt + 20))) ?? [];
+    const name = raw.toLowerCase();
+    if (slash) {
+      if (LINE_AFTER.has(name)) out.push('\n');
+      else if (name === 'td' || name === 'th') out.push(' ');
+    } else if (name === 'br') out.push('\n');
+    else if (name === 'li') out.push('\n• ');
+    else if (SILENT.has(name) && !unclosed.has(name)) {
+      const close = new RegExp(`</${name}\\s*>`, 'gi');
+      close.lastIndex = i;
+      if (close.exec(html)) {
+        out.push(' ');
+        i = close.lastIndex;
+      } else if (name === 'style' || name === 'script') break;
+      else unclosed.add(name);
+    }
+  }
+  return out.join('');
+}
+
 /** Version texte d'un HTML : lisible, sans balises, avec les sauts de ligne principaux. */
 export function htmlToText(html: string): string {
-  const text = html
-    .replace(/<!--[\s\S]*?(?:-->|$)/g, ' ')
-    .replace(/<(style|script|head|title|template)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, ' ')
-    .replace(/[ \t\r\n]+/g, ' ')
-    .replace(/<br\b[^>]*>/gi, '\n')
-    .replace(/<li\b[^>]*>/gi, '\n• ')
-    .replace(/<\/(?:p|div|h[1-6]|tr|table|ul|ol|blockquote|section|article|header|footer)\s*>/gi, '\n')
-    .replace(/<\/t[dh]\s*>/gi, ' ')
-    .replace(/<[^>]*(?:>|$)/g, '');
+  const text = readHtml(html);
   return decodeEntities(text)
     .replace(/[ \t\u00a0]+/g, ' ')
     .replace(/ *\n */g, '\n')

@@ -9,12 +9,13 @@ import type { FolderRole, Id } from '@courrier/shared';
 import type { AppContext } from '../../context';
 import { prep } from '../../db/index';
 import type { FolderRow, MessageRow } from '../../db/rows';
-import { upstream } from '../../errors';
+import { ApiError, upstream } from '../../errors';
 import { chunk, compactUids, errorMessage, newId, sleep, toIso, withTimeout } from '../../util';
 import { classifyError, closeImap, createImapClient } from '../connect';
 import { assignRoles, CREATED_FOLDER_NAMES, DEFAULT_SYNCED_ROLES, type RemoteFolder } from '../roles';
-import { folderByRole, type FlagUpdate } from '../pipeline';
-import { fetchEnvelopes, fetchExcerpts, searchUids, textTargetOf, withExcerpts } from './fetch';
+import { folderByRole, type FlagUpdate, type IngestContext, type NewMessage } from '../pipeline';
+import { findByMessageId } from '../safe-imap';
+import { excerptBytes, fetchEnvelopes, fetchExcerpts, fetchPlainly, searchUids, textTargetOf, withExcerpts } from './fetch';
 
 const DAY_MS = 86_400_000;
 const FOLDER_ORDER: Record<FolderRole, number> = { inbox: 0, sent: 1, drafts: 2, archive: 3, other: 4, all: 5, spam: 6, trash: 7 };
@@ -25,6 +26,8 @@ export interface MailboxOptions {
   readOnly?: boolean;
   /** Connexion séparée, pour un transfert long qui ne doit pas bloquer les autres actions. */
   dedicated?: boolean;
+  /** UIDVALIDITY sous lequel les UID visés ont été lus ; par défaut celui du dossier au moment de l'appel. */
+  uidValidity?: string | null;
 }
 
 export class AccountSession {
@@ -43,6 +46,7 @@ export class AccountSession {
   private wakeUp: (() => void) | null = null;
   private done: Promise<void> = Promise.resolve();
   private roundWaiters: Array<() => void> = [];
+  private excerptQuota = { day: 0, used: 0 };
 
   constructor(
     private readonly ctx: AppContext,
@@ -297,7 +301,8 @@ export class AccountSession {
     const uidValidity = String(mailbox.uidValidity);
     if (folder.uid_validity !== null && folder.uid_validity !== uidValidity) {
       this.log.info({ folder: folder.path }, 'UIDVALIDITY changé : relecture complète du dossier');
-      pipeline.resetFolder(folder.id, { keepLocalDrafts: true });
+      if (folder.role === 'drafts') pipeline.resetFolder(folder.id, { keepLocalDrafts: true });
+      else pipeline.detachUids(folder.id);
       folder = this.ctx.accounts.folderRow(folder.id);
     }
     prep(db, 'UPDATE folders SET uid_validity = ?, total = ? WHERE id = ?').run(uidValidity, mailbox.exists, folder.id);
@@ -333,7 +338,7 @@ export class AccountSession {
     const { syncDays } = this.ctx.accounts.toAccount(this.ctx.accounts.row(this.accountId));
     let uids: number[] = [];
     if (mailbox.exists > 0) {
-      uids = await searchUids(client, syncDays > 0 ? { since: new Date(this.ctx.now() - syncDays * DAY_MS) } : { all: true });
+      uids = await searchUids(client, syncDays > 0 ? { since: new Date(this.ctx.now() - syncDays * DAY_MS), deleted: false } : { deleted: false });
     }
     const known = new Set((prep(this.ctx.db, 'SELECT uid FROM messages WHERE folder_id = ?').all(folder.id) as Array<{ uid: number }>).map((r) => r.uid));
     const missing = uids.filter((u) => !known.has(u)).sort((a, b) => b - a);
@@ -346,10 +351,15 @@ export class AccountSession {
     if (total > 0) report();
     for (const batch of chunk(missing, this.ctx.config.tuning.batchSize)) {
       this.checkRunning(client);
-      const messages = await fetchEnvelopes(client, batch);
-      this.ctx.pipeline.ingest(messages, { folder, initialSync: true, vanished });
+      this.ingest(await this.envelopes(client, folder, batch), { folder, initialSync: true, vanished });
       done += batch.length;
       report();
+    }
+    // UID provisoires restés sans correspondance après une relecture complète : ces messages ne sont plus là.
+    // Dans « Envoyés », c'est un envoi dont la copie n'a pas pu être rangée : on le garde.
+    if (folder.role !== 'sent' && folder.role !== 'drafts') {
+      const lost = (prep(this.ctx.db, 'SELECT id FROM messages WHERE folder_id = ? AND uid < 0').all(folder.id) as Array<{ id: Id }>).map((r) => r.id);
+      this.ctx.pipeline.remove(lost.filter((id) => !this.pending.has(id)), { silent: true });
     }
     if (total > 0 && !initialAccount) this.log.info({ folder: folder.path, total }, 'dossier synchronisé');
     return mailbox.uidNext || Math.max(0, ...uids) + 1;
@@ -364,15 +374,44 @@ export class AccountSession {
     const from = folder.uid_next ?? 1;
     if (mailbox.exists === 0 || (mailbox.uidNext && mailbox.uidNext <= from)) return Math.max(from, mailbox.uidNext || 0);
     // « n:* » renvoie toujours au moins le dernier message, même s'il est plus ancien.
-    const uids = (await searchUids(client, { uid: `${from}:*` })).filter((u) => u >= from).sort((a, b) => a - b);
+    const uids = (await searchUids(client, { uid: `${from}:*`, deleted: false })).filter((u) => u >= from).sort((a, b) => a - b);
     for (const batch of chunk(uids, this.ctx.config.tuning.batchSize)) {
       this.checkRunning(client);
-      const messages = await withExcerpts(client, await fetchEnvelopes(client, batch));
-      this.ctx.pipeline.ingest(messages, { folder, initialSync: false, vanished });
+      const messages = await withExcerpts(client, await this.envelopes(client, folder, batch));
+      this.ingest(messages, { folder, initialSync: false, vanished });
       // Repère avancé lot par lot : une coupure ne fait pas tout relire.
       prep(this.ctx.db, 'UPDATE folders SET uid_next = ? WHERE id = ?').run((batch[batch.length - 1] ?? from) + 1, folder.id);
     }
     return Math.max(from, mailbox.uidNext || 0, (uids[uids.length - 1] ?? 0) + 1);
+  }
+
+  /** Enveloppes d'un lot ; ce que le serveur ne sait pas décrire est relu plus simplement, pour n'oublier aucun courrier. */
+  private async envelopes(client: ImapFlow, folder: FolderRow, uids: number[]): Promise<NewMessage[]> {
+    const messages = await fetchEnvelopes(client, uids);
+    if (messages.length === uids.length) return messages;
+    this.checkRunning(client);
+    const got = new Set(messages.map((m) => m.uid));
+    for (const uid of uids) {
+      if (got.has(uid)) continue;
+      const plain = await fetchPlainly(client, uid);
+      if (plain) messages.push(plain);
+      this.log.warn({ folder: folder.path, uid, found: !!plain }, 'courrier mal formé, lu sans sa structure');
+    }
+    this.checkRunning(client);
+    return messages;
+  }
+
+  /** Un message que la base refuse ne doit bloquer ni les autres, ni la synchro. */
+  private ingest(messages: NewMessage[], ic: IngestContext): void {
+    try {
+      this.ctx.pipeline.ingest(messages, ic);
+    } catch (err) {
+      const code = String((err as { code?: unknown }).code ?? '');
+      // Disque plein, base verrouillée… : rien à voir avec le contenu, on réessaiera.
+      if (code.startsWith('SQLITE_') && !/^SQLITE_(?:CONSTRAINT|MISMATCH|TOOBIG|RANGE)/.test(code)) throw err;
+      if (messages.length > 1) for (const m of messages) this.ingest([m], ic);
+      else this.log.error({ folder: ic.folder.path, uid: messages[0]?.uid, err: errorMessage(err) }, 'message impossible à enregistrer, ignoré');
+    }
   }
 
   private localRows(folderId: Id): Array<Pick<MessageRow, 'id' | 'uid' | 'message_id' | 'gm_msgid'>> {
@@ -381,13 +420,13 @@ export class AccountSession {
     >;
   }
 
-  /** Compare les UID connus à ceux du serveur. Renvoie les UID connus encore présents. */
+  /** Compare les UID connus à ceux du serveur (marqué supprimé vaut absent). Renvoie les UID connus encore présents. */
   private async detectVanished(client: ImapFlow, folder: FolderRow, exists: number, vanished: Map<Id, string>): Promise<number[]> {
     const local = this.localRows(folder.id);
     if (local.length === 0) return [];
     let min = Infinity;
     for (const r of local) if (r.uid < min) min = r.uid;
-    const server = new Set(exists > 0 ? await searchUids(client, { uid: `${min}:*` }) : []);
+    const server = new Set(exists > 0 ? await searchUids(client, { uid: `${min}:*`, deleted: false }) : []);
     const present: number[] = [];
     for (const r of local) {
       if (server.has(r.uid)) present.push(r.uid);
@@ -494,7 +533,7 @@ export class AccountSession {
           }
         }
         for (const r of settled.filter((x) => x.uid < 0)) {
-          const uid = r.message_id && mailbox.exists > 0 ? (await searchUids(client, { header: { 'message-id': r.message_id } })).pop() : undefined;
+          const uid = r.message_id && mailbox.exists > 0 ? (await findByMessageId(client, r.message_id)).pop() : undefined;
           if (uid && !prep(db, 'SELECT 1 FROM messages WHERE folder_id = ? AND uid = ?').get(folder.id, uid)) {
             prep(db, 'UPDATE messages SET uid = ? WHERE id = ?').run(uid, r.id);
           } else gone.push(r.id);
@@ -524,6 +563,11 @@ export class AccountSession {
         db,
         'SELECT id, uid, parts_json FROM messages WHERE folder_id = ? AND preview_done = 0 AND uid > 0 ORDER BY date DESC LIMIT ?',
       ).all(next.id, PREVIEW_BATCH) as Array<{ id: Id; uid: number; parts_json: string }>;
+      // Gmail suspend un compte qui télécharge trop en un jour ; le reste viendra demain, ou à l'ouverture du message.
+      const today = Math.floor(this.ctx.now() / DAY_MS);
+      if (this.excerptQuota.day !== today) this.excerptQuota = { day: today, used: 0 };
+      if (this.excerptQuota.used >= this.ctx.config.tuning.excerptBytesPerDay) return;
+      for (const r of rows) this.excerptQuota.used += excerptBytes(textTargetOf(r));
       try {
         if (!client.mailbox || client.mailbox.path !== next.path) await client.mailboxOpen(next.path, { readOnly: true });
         const excerpts = await fetchExcerpts(client, rows.map(textTargetOf));
@@ -608,9 +652,20 @@ export class AccountSession {
   }
 
   withMailbox<T>(path: string, options: MailboxOptions, fn: (client: ImapFlow) => Promise<T>): Promise<T> {
+    // Relevé avant l'attente dans la file : la synchro peut relire le dossier entre-temps.
+    const expected =
+      options.uidValidity !== undefined
+        ? options.uidValidity
+        : ((prep(this.ctx.db, 'SELECT uid_validity AS v FROM folders WHERE account_id = ? AND path = ?').get(this.accountId, path) as { v: string | null } | undefined)?.v ?? null);
     return this.run(async (client) => {
       const lock = await client.getMailboxLock(path, { readOnly: options.readOnly ?? false });
       try {
+        // Dossier recréé ou restauré : nos UID y désigneraient d'autres messages.
+        const current = client.mailbox ? String(client.mailbox.uidValidity) : null;
+        if (expected !== null && current !== expected) {
+          this.request();
+          throw new ApiError(409, 'conflict', 'Ce dossier a été recréé sur le serveur : Courrier le relit. Réessayez dans un instant.');
+        }
         return await fn(client);
       } finally {
         lock.release();
@@ -622,6 +677,10 @@ export class AccountSession {
   async ensureRoleFolder(role: FolderRole): Promise<FolderRow> {
     const existing = folderByRole(this.ctx, this.accountId, role);
     if (existing) return existing;
+    // La liste des dossiers n'a peut-être pas encore été lue (compte tout neuf) : on ne crée rien avant d'avoir regardé.
+    await this.run((client) => this.refreshFolders(client));
+    const found = folderByRole(this.ctx, this.accountId, role);
+    if (found) return found;
     const name = CREATED_FOLDER_NAMES[role];
     if (!name) throw upstream('Dossier introuvable sur le serveur.');
     const created = await this.run((client) => client.mailboxCreate([name]));

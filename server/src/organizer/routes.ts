@@ -77,6 +77,10 @@ export function registerRuleRoutes(app: FastifyInstance, ctx: AppContext): void 
     ctx.rules.remove(request.params.id);
     return reply.code(204).send();
   });
+  app.post('/api/v1/rules/reorder', async (request, reply) => {
+    ctx.rules.reorder(request.body);
+    return reply.code(204).send();
+  });
   app.post('/api/v1/rules/preview', async (request) => ctx.rules.preview(request.body));
   app.post<ById>('/api/v1/rules/:id/apply', async (request) => ctx.rules.apply(request.params.id));
   app.post('/api/v1/rules/suggest', async (request) => ctx.rules.suggest(request.body));

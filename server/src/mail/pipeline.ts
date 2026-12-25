@@ -56,6 +56,8 @@ export interface IngestContext {
 
 /** Au-delà, on ne détaille plus les conversations : l'interface recharge sur `overview`. */
 const MAX_CONVERSATION_EVENTS = 60;
+/** Deux copies d'un même courrier portent la même date, à l'arrondi (ou à la livraison, si l'en-tête manque) près. */
+const SAME_MAIL_MS = 5 * 60_000;
 
 function mergeTouched(into: Touched, from: Touched): void {
   for (const id of from.removed) {
@@ -82,8 +84,9 @@ export class MailPipeline {
     db.transaction(() => {
       // Du plus ancien au plus récent : les fils se construisent dans l'ordre naturel.
       const ordered = [...messages].sort((a, b) => a.date.localeCompare(b.date) || a.uid - b.uid);
-      for (const m of ordered) {
-        if (prep(db, 'SELECT 1 FROM messages WHERE folder_id = ? AND uid = ?').get(folder.id, m.uid)) continue;
+      for (const received of ordered) {
+        if (prep(db, 'SELECT 1 FROM messages WHERE folder_id = ? AND uid = ?').get(folder.id, received.uid)) continue;
+        const m = this.reusesMessageId(received) ? { ...received, messageId: null } : received;
         const known = this.findRelocated(folder, m, ic.vanished);
         if (known) {
           prep(
@@ -129,6 +132,19 @@ export class MailPipeline {
     }
     if (draftIds.length) this.ctx.drafts.announceRemote(draftIds);
     return [...inserted, ...draftIds];
+  }
+
+  /**
+   * Certains automates donnent le même Message-ID à tous leurs courriers. Les prendre pour des copies en cacherait,
+   * et une action sur l'un toucherait les autres : on se passe alors de cet identifiant.
+   */
+  private reusesMessageId(m: NewMessage): boolean {
+    if (!m.messageId) return false;
+    const same = prep(this.ctx.db, 'SELECT date, from_addr, norm_subject FROM messages WHERE message_id = ?').all(m.messageId) as Array<Pick<MessageRow, 'date' | 'from_addr' | 'norm_subject'>>;
+    const at = Date.parse(m.date);
+    const from = m.from?.address.toLowerCase() ?? '';
+    const subject = normalizeSubject(m.subject);
+    return same.length > 0 && !same.some((o) => Math.abs(Date.parse(o.date) - at) <= SAME_MAIL_MS && (o.from_addr.toLowerCase() === from || o.norm_subject === subject));
   }
 
   /**
@@ -269,6 +285,18 @@ export class MailPipeline {
     this.announce(touched, { silent: options.silent ?? false });
     for (const id of removedDrafts) this.ctx.bus.publish({ type: 'draft.removed', id });
     if (removedDrafts.length) this.ctx.overview.schedule();
+  }
+
+  /**
+   * UIDVALIDITY changé : les UID ne valent plus rien, mais les messages sont sans doute les mêmes. On leur donne un UID provisoire ;
+   * la relecture du dossier les retrouve par Message-ID, avec leurs libellés et leur conversation.
+   */
+  detachUids(folderId: Id): void {
+    const { db } = this.ctx;
+    db.transaction(() => {
+      prep(db, 'UPDATE messages SET uid = ? - uid WHERE folder_id = ? AND uid > 0').run(this.nextPlaceholderUid(), folderId);
+      prep(db, 'UPDATE folders SET uid_validity = NULL, uid_next = NULL, highest_modseq = NULL, last_sync_at = NULL WHERE id = ?').run(folderId);
+    })();
   }
 
   /** Efface tous les messages d'un dossier et son état de synchro (UIDVALIDITY changé, dossier désactivé). */

@@ -10,8 +10,10 @@ export const DEMO_FILE = resolve(ROOT, 'dist-demo/index.html');
 export async function launch() {
   if (!existsSync(DEMO_FILE)) throw new Error("Lancez d'abord « npm run build:demo ».");
   return puppeteer.launch({
-    executablePath: process.env.CHROME_PATH ?? '/usr/bin/google-chrome',
+    executablePath: process.env.CHROME_PATH ?? (process.platform === 'win32' ? 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe' : '/usr/bin/google-chrome'),
     headless: true,
+    // Sans locale UTF-8, Chrome ne sait pas lire un fichier au nom accentué.
+    env: { ...process.env, LC_ALL: process.env.LC_ALL ?? 'C.UTF-8' },
     args: ['--no-sandbox', '--hide-scrollbars', '--force-color-profile=srgb'],
   });
 }

@@ -1,14 +1,19 @@
-// Construit un seul fichier ESM : dist/index.js.
+// Construit dist/index.js (ESM). La démonstration part dans un fichier à part, chargé à la demande :
+// sans cela, ses serveurs de courrier fictifs (dépendances facultatives) seraient exigés au démarrage.
 // @courrier/shared est inclus dans le bundle ; toutes les autres dépendances restent externes.
+import { rmSync } from 'node:fs';
 import { build } from 'esbuild';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
+const outdir = path.resolve(process.argv[2] ?? path.join(here, 'dist'));
 
+rmSync(outdir, { recursive: true, force: true });
 await build({
   entryPoints: [path.join(here, 'src/index.ts')],
-  outfile: path.join(here, 'dist/index.js'),
+  outdir,
+  splitting: true,
   bundle: true,
   platform: 'node',
   format: 'esm',

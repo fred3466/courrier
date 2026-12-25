@@ -33,7 +33,32 @@
   color-scheme: light;
 }
 
-:root[data-theme='dark'] {
+/* Aperçu d'un thème différent de celui de l'application (réglages d'affichage). */
+.theme-light {
+  --bg: #eef0f3;
+  --surface: #ffffff;
+  --surface-2: #f4f5f7;
+  --ink: #18212d;
+  --ink-2: #4b5666;
+  --ink-3: #677283;
+  --line: #e1e4e9;
+  --line-strong: #c9ced6;
+  --accent: #18212d;
+  --accent-ink: #ffffff;
+  --focus: #2f6fed;
+  --urgent: #d42a20;
+  --tint: 13%;
+  --c-text: 72%;
+  color-scheme: light;
+}
+
+.theme-light,
+.theme-dark {
+  color: var(--ink);
+}
+
+:root[data-theme='dark'],
+.theme-dark {
   --bg: #0e1319;
   --surface: #171d25;
   --surface-2: #1f2731;

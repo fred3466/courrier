@@ -1,4 +1,4 @@
-import { DEFAULT_SETTINGS, mergeSettings, type Settings } from '@courrier/shared';
+import { DEFAULT_SETTINGS, displayErrors, mergeSettings, type Settings } from '@courrier/shared';
 import type { Db } from '../db/index';
 import { invalid } from '../errors';
 import { parseJson } from '../util';
@@ -55,6 +55,8 @@ function validate(s: Settings): void {
   if (!isNumberIn(s.display.fontScale, 0.5, 2)) errors.push("Échelle du texte invalide.");
   if (![0, 1, 2, 3].includes(s.display.previewLines)) errors.push("Nombre de lignes d'aperçu invalide.");
   if (!['heat', 'date', 'priority'].includes(s.display.defaultSort)) errors.push('Tri par défaut invalide.');
+  const look = displayErrors(s.display);
+  if (look.length) errors.push(`Présentation des listes invalide (${look.join(', ')}).`);
   for (const k of ['recencyWeight', 'unreadWeight', 'viewsWeight', 'priorityWeight'] as const) {
     if (!isNumberIn(s.heat[k], 0, 1)) errors.push(`Poids « ${k} » invalide (entre 0 et 1).`);
   }

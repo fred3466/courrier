@@ -37,6 +37,7 @@ Sauvegarde : tout `COURRIER_DATA_DIR`. Sans `secret.key` (ou `COURRIER_SECRET`),
 | `auth/`, `settings/`, `overview/`, `http/` | Accès et chiffrement, réglages, compteurs, SSE, interface, validation |
 | `mail/pipeline.ts` | **Seul point d'entrée des messages en base** : transaction, organisateur, puis événements |
 | `mail/sync/` | `session.ts` (un compte : boucle, IDLE, connexion d'actions), `manager.ts`, `fetch.ts` |
+| `mail/safe-imap.ts` | **Seul endroit qui déplace ou efface** sur le serveur de courrier (MOVE, COPY, EXPUNGE) |
 | `mail/actions.ts`, `bodies.ts`, `messages.ts`, `drafts.ts` | Actions avec retour arrière, corps à la demande, lecture, brouillons et envoi |
 | `mail/discover.ts`, `providers.ts` | Détection des paramètres |
 | `organizer/index.ts`, `threads.ts`, `aggregates.ts`, `conversations.ts` | Fils, agrégats, lecture des conversations |

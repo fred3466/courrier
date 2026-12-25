@@ -3,7 +3,7 @@ import type { FetchMessageObject, FetchQueryObject, ImapFlow } from 'imapflow';
 import type { Id } from '@courrier/shared';
 import { bodyPartsOf, type BodyPart, type BodyParts } from '../../db/rows';
 import { cleanAddress, cleanAddresses, compactUids, parseMessageIds, stripAngles, toIso } from '../../util';
-import { decodePart, htmlToText, makeSnippet, parseStructure } from '../mime';
+import { decodeCharset, decodePart, decodeTransfer, htmlToText, makeSnippet, parseStructure } from '../mime';
 import type { NewMessage } from '../pipeline';
 
 /** Octets encodés lus par message pour l'extrait : assez pour les règles et la recherche, sans télécharger les pavés. */
@@ -68,13 +68,66 @@ const ENVELOPE_QUERY: FetchQueryObject = {
   headers: ['references', 'in-reply-to', 'x-courrier-draft'],
 };
 
+/** Peut renvoyer moins de messages que demandé : ceux que le serveur ou la bibliothèque ne sait pas décrire (voir `fetchPlainly`). */
 export async function fetchEnvelopes(client: ImapFlow, uids: number[]): Promise<NewMessage[]> {
   if (uids.length === 0) return [];
+  const wanted = new Set(uids);
   const out: NewMessage[] = [];
   for await (const m of client.fetch(compactUids(uids), ENVELOPE_QUERY, { uid: true })) {
-    if (m.uid) out.push(toNewMessage(m));
+    if (!m.uid || !wanted.delete(m.uid)) continue;
+    try {
+      out.push(toNewMessage(m));
+    } catch {
+      // Enveloppe illisible : l'appelant relira ce message autrement.
+    }
   }
   return out;
+}
+
+function decodeWords(value: string): string {
+  return value
+    .replace(/(\?=)\s+(?==\?)/g, '$1')
+    .replace(/=\?([^?\s]+)\?([bq])\?([^?]*)\?=/gi, (_all, charset: string, kind: string, data: string) =>
+      decodeCharset(decodeTransfer(Buffer.from(kind.toLowerCase() === 'q' ? data.replace(/_/g, ' ') : data, 'latin1'), kind.toLowerCase() === 'q' ? 'quoted-printable' : 'base64'), charset.split('*')[0] ?? 'utf-8'),
+    );
+}
+
+/** Secours pour un courrier mal formé : en-têtes bruts, et corps d'un seul tenant. Null s'il n'est plus sur le serveur. */
+export async function fetchPlainly(client: ImapFlow, uid: number): Promise<NewMessage | null> {
+  const m = await client.fetchOne(
+    String(uid),
+    { uid: true, flags: true, internalDate: true, size: true, headers: ['from', 'to', 'subject', 'date', 'message-id', 'references', 'in-reply-to', 'content-type', 'content-transfer-encoding'] },
+    { uid: true },
+  );
+  if (!m) return null;
+  const headers = m.headers ? m.headers.toString('latin1') : '';
+  const mailbox = (value: string): { name?: string; address: string } | undefined => {
+    const address = /[^\s<>",;]+@[^\s<>",;]+/.exec(value)?.[0];
+    const name = decodeWords(value.replace(/<[^>]*>.*$/, '')).replace(/^["'\s]+|["'\s]+$/g, '');
+    return address ? { address, ...(name && name !== address ? { name } : {}) } : undefined;
+  };
+  const type = headerValue(headers, 'Content-Type');
+  const from = mailbox(headerValue(headers, 'From'));
+  const to = mailbox(headerValue(headers, 'To'));
+  const date = new Date(headerValue(headers, 'Date'));
+  const plain = toNewMessage({
+    ...m,
+    envelope: {
+      messageId: headerValue(headers, 'Message-ID'),
+      subject: decodeWords(headerValue(headers, 'Subject')),
+      ...(from ? { from: [from] } : {}),
+      ...(to ? { to: [to] } : {}),
+      ...(Number.isFinite(date.getTime()) ? { date } : {}),
+    },
+    bodyStructure: undefined,
+  } as FetchMessageObject);
+  const part: BodyPart = {
+    part: 'TEXT',
+    encoding: (headerValue(headers, 'Content-Transfer-Encoding') || '7bit').toLowerCase(),
+    charset: /charset="?([\w.:-]+)/i.exec(type)?.[1]?.toLowerCase() ?? 'utf-8',
+    size: m.size ?? 0,
+  };
+  return { ...plain, parts: /text\/html/i.test(type) ? { text: [], html: [part] } : { text: [part], html: [] } };
 }
 
 export interface TextTarget {
@@ -94,6 +147,12 @@ function excerptPart(parts: BodyParts): { part: BodyPart; html: boolean } | null
   if (text && (text.size > 3 || parts.html.length === 0)) return { part: text, html: false };
   const html = parts.html[0];
   return html ? { part: html, html: true } : null;
+}
+
+/** Octets que coûtera au plus l'extrait d'un message. */
+export function excerptBytes(target: TextTarget): number {
+  const found = excerptPart(target.parts);
+  return found ? Math.min(found.part.size || HTML_EXCERPT_BYTES, found.html ? HTML_EXCERPT_BYTES : TEXT_EXCERPT_BYTES) : 0;
 }
 
 /** Extraits de texte d'un lot de messages du dossier ouvert ; regroupe les demandes identiques. */

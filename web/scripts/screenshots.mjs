@@ -65,7 +65,7 @@ const SHOTS = [
   ['04-ecriture', {}, [reply]],
   ['05-brouillons', {}, [tab('drafts')]],
   ['06-reglages-affichage', {}, [tab('settings'), go({ name: 'settings-section', section: 'display' })]],
-  ['07-reglages-affichage-bas', {}, [tab('settings'), go({ name: 'settings-section', section: 'display' }), wait(400), scroll('.settings-scroll', 760)]],
+  ['07-reglages-affichage-bas', {}, [tab('settings'), go({ name: 'settings-section', section: 'display' }), wait(400), click('#opt-subject .opt-head')]],
   ['08-reglages-chaleur', {}, [tab('settings'), go({ name: 'settings-section', section: 'heat' })]],
   ['09-reglages', {}, [tab('settings')]],
   ['10-tiroir', {}, [click('.menu-btn')]],
@@ -110,6 +110,35 @@ const SHOTS = [
   ['31-reception-412', { width: 412, height: 915 }, []],
   ['32-deux-volets', { width: 1280, height: 800, touch: false, scale: 1 }, [openRow(1)]],
 ];
+
+const preset = (id) => async (page) => {
+  await section('display')(page);
+  await pause(300);
+  await tap({ classic: 'Classique', compact: 'Compact' }[id], '.preset-name')(page);
+  await tab('inbox')(page);
+  await pause(300);
+};
+const custom = { lineOrder: ['subject', 'preview', 'who'], previewLines: 2, senderFormat: 'nameAddress', accountTab: 'name', sizePlace: 'column', datePlace: 'column', dateFormat: 'absoluteTime', starPlace: 'column', colorTarget: 'stripe', showAvatars: false, chipsPlace: 'below', textScale: { subject: 1.1, who: 0.85, preview: 0.95 }, rowColors: { light: { unread: { subject: '#1d4ed8', bold: true, background: '#fef9c3' } }, dark: { unread: { subject: '#fbbf24', bold: true, background: '#14213d' } } } };
+for (const [suffix, dark] of [['clair', false], ['sombre', true]]) {
+  SHOTS.push(
+    [`100-courrier-${suffix}`, { dark }, []],
+    [`101-classique-${suffix}`, { dark }, [preset('classic')]],
+    [`102-compact-${suffix}`, { dark }, [preset('compact')]],
+    [`103-personnalise-${suffix}`, { dark }, [display(custom)]],
+    [`104-reglages-${suffix}`, { dark }, [preset('classic'), section('display')]],
+    [`105-reglages-sujet-${suffix}`, { dark }, [preset('classic'), section('display'), wait(400), click('#opt-subject .opt-head')]],
+    [`106-classique-a-plat-${suffix}`, { dark }, [preset('classic'), display({ inboxMode: 'messages' })]],
+  );
+}
+SHOTS.push(
+  ['107-classique-envoyes', { dark: true }, [preset('classic'), go({ name: 'list', view: 'sent' })]],
+  ['108-classique-libelle', { dark: true }, [preset('classic'), tab('labels'), openLabel]],
+  ['113-classique-lisere-chaleur', { dark: true }, [preset('classic'), display({ colorTarget: 'stripe', showHeatBar: true })]],
+  ['109-classique-deux-volets', { dark: true, width: 1280, height: 800, touch: false, scale: 1 }, [preset('classic'), openRow(1)]],
+  ['110-reglages-deux-volets', { width: 1280, height: 800, touch: false, scale: 1 }, [section('display')]],
+  ['111-reglages-ordre', {}, [section('display'), wait(400), click('#opt-order .opt-head')]],
+  ['112-reglages-couleurs', { dark: true }, [preset('classic'), section('display'), wait(400), click('#opt-colors .opt-head')]],
+);
 
 const filter = process.argv[2];
 const browser = await launch();

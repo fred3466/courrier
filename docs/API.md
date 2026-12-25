@@ -65,6 +65,7 @@ Base : `/api/v1`. Corps et réponses en JSON (UTF-8). Types : `shared/src/types.
 - `q` : recherche plein texte (sujet, interlocuteurs, corps, titre choisi), combinable avec `view`. Tous les mots sont exigés, chacun vaut préfixe, sans accents ni casse ; `"expression exacte"` entre guillemets.
 - `merge` : le résultat est la conversation la plus ancienne ; les autres identifiants disparaissent (`conversation.removed`).
 - Les actions de conversation s'appliquent à tous ses messages concernés (ex. `archive` : ceux en boîte de réception).
+- `size` (octets) et `lastFolder` (compte, rôle, nom) décrivent le dernier message ; `MessageSummary` porte de même `size` et `folderName`. Facultatifs : absents si l'information manque.
 
 ## Messages
 
@@ -121,6 +122,7 @@ Base : `/api/v1`. Corps et réponses en JSON (UTF-8). Types : `shared/src/types.
 | DELETE | `/rules/:id` | — | 204 | `deleteRule` |
 | POST | `/rules/preview` | `{ conditions }` | `RulePreview` | `previewRule` |
 | POST | `/rules/:id/apply` | — | `{ matched }` | `applyRule` |
+| POST | `/rules/reorder` | `{ ids: Id[] }` | 204 | `reorderRules` |
 | POST | `/rules/suggest` | `{ messageId }` | `RuleInput` | `suggestRule` |
 
 ## Réglages
@@ -129,6 +131,8 @@ Base : `/api/v1`. Corps et réponses en JSON (UTF-8). Types : `shared/src/types.
 |---|---|---|---|---|
 | GET | `/settings` | — | `Settings` | `getSettings` |
 | PATCH | `/settings` | `DeepPartial<Settings>` | `Settings` | `updateSettings` |
+
+- `display` réunit la présentation des lignes (`DisplayLook`), le préréglage d'où elle part (`presetId`) et les préréglages enregistrés (`presets`). Les tableaux (`presets`, `lineOrder`) se remplacent en bloc ; dans `rowColors`, `null` rend la valeur du thème. Une valeur inconnue est refusée (400).
 
 ## Notifications push
 

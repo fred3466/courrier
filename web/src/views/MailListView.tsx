@@ -27,6 +27,7 @@ import type { RowContext, RowSource } from '../lib/display';
 import { plural } from '../lib/format';
 import { useApp, useClient, useNav, useShell, useStore } from '../state/context';
 import { usePagedList } from '../state/hooks';
+import { useThemeName } from '../state/theme';
 import { LabelEditorSheet } from './LabelEditor';
 
 /** Tri et mode choisis par vue, conservés le temps de la session. */
@@ -64,6 +65,7 @@ export function MailListView(props: {
   const labels = useApp((s) => s.labels);
   const overview = useApp((s) => s.overview);
   const now = useApp((s) => s.now);
+  const theme = useThemeName();
   const version = useApp((s) => s.conversationsVersion);
   const fresh = useApp((s) => s.fresh);
   const globalAccountFilter = useApp((s) => s.accountFilter);
@@ -125,7 +127,7 @@ export function MailListView(props: {
   );
   const list = mode === 'messages' ? messages : conversations;
 
-  const ctx: RowContext = useMemo(() => ({ accounts, labels, heat, now }), [accounts, labels, heat, now]);
+  const ctx: RowContext = useMemo(() => ({ accounts, labels, heat, now, theme }), [accounts, labels, heat, now, theme]);
   const sources: RowSource[] = useMemo(() => {
     if (mode === 'messages') {
       const byId = new Map(conversations.items.map((c) => [c.id, c]));
