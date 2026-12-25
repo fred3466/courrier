@@ -3,20 +3,24 @@
  * Logique pure : à partir d'une conversation (ou d'un message) et des réglages,
  * on calcule exactement ce que la ligne doit montrer. Le composant ne fait que dessiner.
  */
-import { PRIORITY_NAMES, heatColor } from '@courrier/shared';
+import { DEFAULT_SETTINGS, PRIORITY_NAMES, heatColor, lineOrderOf } from '@courrier/shared';
 import type {
   Account,
   Address,
   ConversationSummary,
   DisplaySettings,
+  FolderRole,
   HeatSettings,
   Id,
   Label,
   MessageSummary,
   Priority,
+  RowLine,
   SortMode,
 } from '@courrier/shared';
-import { DATE_GROUP_NAMES, dateGroupOf, displayName, formatListDate, initials, participantNames } from './format';
+import { THEME_ROW, contrast, inksOn } from './contrast';
+import type { RowState, ThemeName } from './contrast';
+import { DATE_GROUP_NAMES, dateGroupOf, displayName, formatAddress, formatListDate, formatSize, frenchSpaces, initials, participantNames } from './format';
 
 /** Données d'une ligne, indépendantes de la source (conversation ou message à plat). */
 export interface RowSource {
@@ -26,6 +30,10 @@ export interface RowSource {
   /** Message à mettre en avant à l'ouverture (mode « messages »). */
   messageId?: Id;
   who: string;
+  /** Interlocuteurs, le principal d'abord, pour les formats avec adresse. */
+  whoList: Address[];
+  /** « À : » pour un envoi à plat. */
+  whoPrefix: string;
   whoAddress: Address | null;
   title: string;
   snippet: string;
@@ -44,6 +52,9 @@ export interface RowSource {
   heat: number;
   labelIds: Id[];
   accountIds: Id[];
+  /** Octets du (dernier) message. */
+  size?: number;
+  folder?: { accountId: Id; role: FolderRole; name: string };
 }
 
 export interface RowContext {
@@ -51,6 +62,8 @@ export interface RowContext {
   labels: Label[];
   heat: HeatSettings;
   now: number;
+  /** Thème affiché, pour les couleurs de lignes ; clair à défaut. */
+  theme?: ThemeName;
 }
 
 export function conversationRowSource(conv: ConversationSummary): RowSource {
@@ -59,6 +72,8 @@ export function conversationRowSource(conv: ConversationSummary): RowSource {
     id: conv.id,
     conversationId: conv.id,
     who: names || 'Moi',
+    whoList: conv.participants,
+    whoPrefix: '',
     whoAddress: conv.lastDirection === 'in' ? conv.lastFrom : (conv.participants[0] ?? conv.lastFrom),
     title: conv.title,
     snippet: conv.snippet,
@@ -76,6 +91,8 @@ export function conversationRowSource(conv: ConversationSummary): RowSource {
     heat: conv.heat,
     labelIds: conv.labelIds,
     accountIds: conv.accountIds,
+    size: conv.size,
+    folder: conv.lastFolder,
   };
 }
 
@@ -94,6 +111,8 @@ export function messageRowSource(
     conversationId: message.conversationId,
     messageId: message.id,
     who,
+    whoList: outgoing ? message.to : [message.from],
+    whoPrefix: outgoing ? 'À : ' : '',
     whoAddress: outgoing ? (message.to[0] ?? message.from) : message.from,
     title: message.subject || '(sans objet)',
     snippet: message.snippet,
@@ -111,6 +130,8 @@ export function messageRowSource(
     heat: conversation?.heat ?? 0,
     labelIds,
     accountIds: [message.accountId],
+    size: message.size,
+    folder: { accountId: message.accountId, role: message.folderRole, name: message.folderName ?? '' },
   };
 }
 
@@ -123,11 +144,20 @@ export interface RowChip {
 /** Tout ce que la ligne dessine, déjà décidé. */
 export interface RowModel {
   id: Id;
+  /** Lignes dessinées, de haut en bas ; l'aperçu n'y est que s'il a quelque chose à montrer. */
+  order: RowLine[];
+  /** Première des deux lignes de texte (sujet ou interlocuteurs), puis l'autre. */
   primary: string;
   secondary: string;
+  /** Interlocuteurs non nommés, quand l'adresse complète du premier est affichée. */
+  whoExtra: number;
   preview: string;
   previewLines: 0 | 1 | 2 | 3;
+  /** Hauteur réservée même si l'aperçu est plus court. */
+  previewFixed: boolean;
   dateText: string;
+  dateIso: string;
+  datePlace: DisplaySettings['datePlace'];
   unread: boolean;
   unreadCount: number;
   messageCount: number;
@@ -136,6 +166,9 @@ export interface RowModel {
   colorTarget: DisplaySettings['colorTarget'];
   /** Couleurs des comptes concernés ; vide si le liseré est masqué. */
   accountColors: string[];
+  /** Onglet du compte, au bord supérieur. */
+  tab: { text: string; color: string } | null;
+  size: { text: string; place: 'tab' | 'column' } | null;
   chips: RowChip[];
   extraChips: number;
   /**
@@ -144,21 +177,90 @@ export interface RowModel {
    */
   chipsPlace: 'subject' | 'inline' | 'below' | null;
   heat: { value: number; color: string } | null;
+  /** Couleur du triangle dans le coin ; null s'il n'y a rien à signaler. */
+  corner: string | null;
   /** Null si la priorité est normale ou si le badge est masqué. */
   priority: { level: Priority; name: string } | null;
+  priorityPlace: DisplaySettings['priorityPlace'];
+  attachmentPlace: DisplaySettings['attachmentPlace'];
   icons: { attachment: boolean; flagged: boolean; pinned: boolean; muted: boolean; draft: boolean; outgoing: boolean };
+  /** Étoile toujours visible, à toucher ; null si elle n'est pas dans la colonne. */
+  star: { on: boolean } | null;
   density: DisplaySettings['density'];
+  textScale: DisplaySettings['textScale'];
+  /** Fond choisi et encres assorties ; null = thème. */
+  surface: { background: string; ink: string; ink2: string; ink3: string } | null;
+  subjectColor: string | null;
+  subjectBold: boolean | null;
+  boldWho: boolean;
 }
 
 export const MAX_CHIPS = 2;
 
 function chipsPlace(count: number, display: DisplaySettings): RowModel['chipsPlace'] {
   if (count === 0) return null;
-  if (display.density === 'comfortable' || display.previewLines > 1) return 'below';
+  if (display.chipsPlace === 'line') return 'subject';
+  if (display.chipsPlace === 'below' || display.density === 'comfortable' || display.previewLines > 1) return 'below';
   return display.previewLines === 0 ? 'subject' : 'inline';
 }
 
-export function buildRowModel(source: RowSource, display: DisplaySettings, ctx: RowContext): RowModel {
+/** Interlocuteurs selon le format choisi. Avec l'adresse, la place manque : le premier en entier, les autres comptés. */
+function whoText(source: RowSource, format: DisplaySettings['senderFormat']): { text: string; extra: number } {
+  const [first, ...rest] = source.whoList;
+  if (format === 'name' || !first) return { text: source.who, extra: 0 };
+  const text = format === 'address' ? first.address : formatAddress(first);
+  return { text: `${source.whoPrefix}${text}`, extra: rest.length };
+}
+
+export const FOLDER_ROLE_NAMES: Record<FolderRole, string | null> = {
+  inbox: 'Réception',
+  sent: 'Envoyés',
+  drafts: 'Brouillons',
+  trash: 'Corbeille',
+  spam: 'Indésirables',
+  archive: 'Archives',
+  // Seul le vrai nom du dossier renseigne.
+  all: null,
+  other: null,
+};
+
+function accountTab(source: RowSource, mode: DisplaySettings['accountTab'], accounts: Account[]): RowModel['tab'] {
+  if (mode === 'none') return null;
+  const account = accounts.find((a) => a.id === (source.folder?.accountId ?? source.accountIds[0]));
+  if (!account) return null;
+  if (mode === 'name') return { text: account.label, color: account.color };
+  const folder = mode === 'addressFolder' && source.folder ? (FOLDER_ROLE_NAMES[source.folder.role] ?? source.folder.name) : '';
+  return { text: folder ? `${account.email} : ${folder}` : account.email, color: account.color };
+}
+
+const PRIORITY_CORNER: Record<Priority, string | null> = { 0: '#64748b', 1: '#94a3b8', 2: null, 3: '#f59e0b', 4: '#dc2626' };
+/** Repère « non lu » du coin : l'accent bleu du thème. */
+const UNREAD_CORNER: Record<ThemeName, string> = { light: '#2f6fed', dark: '#7eaaff' };
+
+function cornerColor(source: RowSource, marker: DisplaySettings['cornerMarker'], ctx: RowContext): string | null {
+  switch (marker) {
+    case 'conversation':
+      return source.color;
+    case 'heat':
+      return heatColor(source.heat, ctx.heat);
+    case 'priority':
+      return PRIORITY_CORNER[source.effectivePriority];
+    case 'unread':
+      return source.unreadCount > 0 ? UNREAD_CORNER[ctx.theme ?? 'light'] : null;
+    default:
+      return null;
+  }
+}
+
+function markColor(source: RowSource, display: DisplaySettings, ctx: RowContext): string {
+  if (display.colorSource === 'heat') return heatColor(source.heat, ctx.heat);
+  if (display.colorSource === 'account') return ctx.accounts.find((a) => a.id === source.accountIds[0])?.color ?? source.color;
+  return source.color;
+}
+
+export function buildRowModel(source: RowSource, settings: DisplaySettings, ctx: RowContext): RowModel {
+  // Des réglages venus d'une version antérieure peuvent ignorer les champs récents.
+  const display: DisplaySettings = { ...DEFAULT_SETTINGS.display, ...settings };
   const chipsAll: RowChip[] = [];
   if (display.showLabelChips) {
     for (const id of source.labelIds) {
@@ -177,36 +279,71 @@ export function buildRowModel(source: RowSource, display: DisplaySettings, ctx: 
   // À côté du sujet la place manque : une seule pastille, le reste est compté.
   const maxChips = place === 'subject' ? 1 : MAX_CHIPS;
   const showPriority = display.showPriorityBadge && source.effectivePriority !== 2;
+  const who = whoText(source, display.senderFormat);
+  const order = lineOrderOf(display);
+  const whoFirst = order.indexOf('who') < order.indexOf('subject');
+  const preview = display.previewLines > 0 ? frenchSpaces(source.snippet) : '';
+  const previewFixed = display.previewHeight === 'fixed' && display.previewLines > 0;
+  const hasFoot = preview !== '' || previewFixed || place === 'inline' || place === 'below';
+  const unread = source.unreadCount > 0;
+  const state = display.rowColors[ctx.theme ?? 'light'][unread ? 'unread' : 'read'];
   return {
     id: source.id,
-    primary: display.senderFirst ? source.who : source.title,
-    secondary: display.senderFirst ? source.title : source.who,
-    preview: display.previewLines > 0 ? source.snippet : '',
+    order: hasFoot ? order : order.filter((l) => l !== 'preview'),
+    primary: whoFirst ? who.text : source.title,
+    secondary: whoFirst ? source.title : who.text,
+    whoExtra: who.extra,
+    preview,
     previewLines: display.previewLines,
+    previewFixed,
     dateText: formatListDate(source.date, display.dateFormat, ctx.now),
-    unread: source.unreadCount > 0,
-    unreadCount: source.unreadCount,
-    messageCount: source.messageCount,
+    dateIso: source.date,
+    datePlace: display.datePlace,
+    unread,
+    unreadCount: display.showUnreadCount ? source.unreadCount : 0,
+    messageCount: display.showMessageCount ? source.messageCount : 0,
     avatar: display.showAvatars ? { initials: initials(source.whoAddress) } : null,
-    color: source.color,
+    color: markColor(source, display, ctx),
     colorTarget: display.colorTarget,
     accountColors,
+    tab: accountTab(source, display.accountTab, ctx.accounts),
+    size: display.sizePlace !== 'none' && source.size !== undefined ? { text: formatSize(source.size), place: display.sizePlace } : null,
     chips: chipsAll.slice(0, maxChips),
     extraChips: Math.max(0, chipsAll.length - maxChips),
     chipsPlace: place,
     heat: display.showHeatBar ? { value: Math.round(source.heat), color: heatColor(source.heat, ctx.heat) } : null,
+    corner: cornerColor(source, display.cornerMarker, ctx),
     priority: showPriority ? { level: source.effectivePriority, name: PRIORITY_NAMES[source.effectivePriority] } : null,
+    priorityPlace: display.priorityPlace,
+    attachmentPlace: display.attachmentPlace,
     icons: {
       attachment: display.showAttachmentIcon && source.hasAttachments,
-      flagged: source.flagged,
+      flagged: display.starPlace === 'icons' && source.flagged,
       pinned: source.pinned,
       muted: source.muted,
       draft: source.hasDraft,
       // À plat, « À : … » le dit déjà.
       outgoing: source.outgoing && !source.messageId,
     },
+    star: display.starPlace === 'column' ? { on: source.flagged } : null,
     density: display.density,
+    textScale: display.textScale,
+    surface: state.background ? { background: state.background, ...inksOn(state.background) } : null,
+    // En sourdine, la ligne reste estompée quelle que soit la couleur choisie.
+    subjectColor: source.muted ? null : state.subject,
+    subjectBold: state.bold,
+    boldWho: display.boldWho,
   };
+}
+
+/** Contraste du sujet sur son fond, avec les couleurs choisies ou, à défaut, celles du thème. */
+export function subjectContrast(colors: DisplaySettings['rowColors'], theme: ThemeName, state: RowState): { ratio: number; subject: string; background: string } {
+  const chosen = colors[theme][state];
+  const background = chosen.background ?? THEME_ROW[theme][state].background;
+  // Fond choisi sans couleur de sujet : l'encre s'accorde au fond.
+  const auto = chosen.background ? inksOn(chosen.background)[state === 'unread' ? 'ink' : 'ink2'] : THEME_ROW[theme][state].subject;
+  const subject = chosen.subject ?? auto;
+  return { ratio: contrast(subject, background), subject, background };
 }
 
 export interface RowGroup<T> {

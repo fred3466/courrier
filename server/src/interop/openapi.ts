@@ -3,6 +3,7 @@
  * ou devenu facultatif dans types.ts fait échouer `npm run typecheck`. Un test compare la liste des routes à celle du serveur
  * et valide de vraies réponses contre ces schémas.
  */
+import { LOOK_CHOICES, ROW_LINES, TEXT_SCALE_RANGE } from '@courrier/shared';
 import type * as T from '@courrier/shared';
 import type { Config } from '../config';
 
@@ -57,15 +58,32 @@ const scopes = list(oneOf('read', 'write'));
 const accountInput = {
   label: opt(str), color: opt(color), providerId: opt(str), signature: opt(str), syncDays: opt(int),
 };
+const size: Schema = { type: 'integer', minimum: 0, description: 'Octets, pièces jointes comprises. Pour une conversation : son dernier message.' };
 const messageSummary: Fields<T.MessageSummary> = {
   id, accountId: id, folderId: id, folderRole, conversationId: id, subject: str, from: address, to: list(address), cc: list(address), date, snippet: str,
   flags: ref('MessageFlags'), hasAttachments: bool, direction: oneOf('in', 'out'), labelIds: list(id),
+  size: opt(size), folderName: opt(str),
 };
 const conversationSummary: Fields<T.ConversationSummary> = {
   id, title: str, participants: list(address), accountIds: list(id), messageCount: int, unreadCount: int, hasAttachments: bool, hasDraft: bool, flagged: bool,
   lastMessageAt: date, lastIncomingAt: opt(date), snippet: str, lastFrom: address, lastDirection: oneOf('in', 'out'), labelIds: list(id),
   priority: nullable(priority), effectivePriority: priority, colorMode: oneOf('manual', 'auto', 'inherit'), color: nullable(color), effectiveColor: color,
   heat: num, pinned: bool, muted: bool, inInbox: bool, identity: oneOf('thread', 'rule', 'manual'),
+  size: opt(size), lastFolder: opt(object({ accountId: id, role: folderRole, name: str })),
+};
+const rowState = def<T.RowStateStyle>({ subject: nullable(color), bold: nullable(bool), background: nullable(color) });
+const rowTheme = object({ unread: rowState, read: rowState });
+const choice = (key: keyof typeof LOOK_CHOICES): Schema => ({ enum: [...LOOK_CHOICES[key]] });
+const textScale: Schema = { type: 'number', minimum: TEXT_SCALE_RANGE.min, maximum: TEXT_SCALE_RANGE.max };
+const lineOrder: Schema = { type: 'array', items: oneOf(...ROW_LINES), minItems: 3, maxItems: 3, uniqueItems: true };
+/** Présentation des lignes, commune aux réglages et aux préréglages. */
+const look: Fields<Omit<T.DisplayLook, 'lineOrder'>> = {
+  density: choice('density'), previewLines: choice('previewLines'), previewHeight: choice('previewHeight'), senderFormat: choice('senderFormat'), boldWho: bool,
+  textScale: object({ subject: textScale, who: textScale, preview: textScale }), showAvatars: bool, showAccountStripe: bool, accountTab: choice('accountTab'),
+  sizePlace: choice('sizePlace'), datePlace: choice('datePlace'), dateFormat: choice('dateFormat'), starPlace: choice('starPlace'), showLabelChips: bool,
+  chipsPlace: choice('chipsPlace'), showAttachmentIcon: bool, attachmentPlace: choice('attachmentPlace'), showPriorityBadge: bool, priorityPlace: choice('priorityPlace'),
+  showMessageCount: bool, showUnreadCount: bool, showHeatBar: bool, colorTarget: choice('colorTarget'), colorSource: choice('colorSource'), cornerMarker: choice('cornerMarker'),
+  rowColors: def<T.RowColors>({ light: rowTheme, dark: rowTheme }),
 };
 const draftInput: Fields<T.DraftInput> = {
   accountId: id, to: list(address), cc: list(address), bcc: list(address), subject: str, bodyText: str, bodyHtml: opt(str),
@@ -139,11 +157,12 @@ const schemas: Record<string, Schema> = {
   RulePreview: def<T.RulePreview>({ matchCount: int, sample: list(ref('MessageSummary')) }),
   DraftInput: def<T.DraftInput>(draftInput),
   Draft: def<T.Draft>({ ...draftInput, id, conversationId: opt(id), attachments: list(ref('AttachmentMeta')), updatedAt: date, status: oneOf('draft', 'sending', 'error'), error: opt(str), origin: oneOf('local', 'remote') }),
+  DisplayPreset: def<T.DisplayPreset>({ id: str, name: str, look: def<T.DisplayLook>({ ...look, lineOrder }) }),
   Settings: def<T.Settings>({
     display: def<T.DisplaySettings>({
-      theme: oneOf('system', 'light', 'dark'), density: oneOf('compact', 'normal', 'comfortable'), fontScale: num, previewLines: { type: 'integer', minimum: 0, maximum: 3 },
-      showAvatars: bool, showAccountStripe: bool, showLabelChips: bool, showHeatBar: bool, showPriorityBadge: bool, showAttachmentIcon: bool, senderFirst: bool, groupByDate: bool,
-      colorTarget: oneOf('stripe', 'background', 'dot'), dateFormat: oneOf('relative', 'absolute'), defaultSort: sort, inboxMode: oneOf('conversations', 'messages'), swipeLeft: swipe, swipeRight: swipe,
+      theme: oneOf('system', 'light', 'dark'), fontScale: num, senderFirst: bool, groupByDate: bool,
+      defaultSort: sort, inboxMode: oneOf('conversations', 'messages'), swipeLeft: swipe, swipeRight: swipe,
+      ...look, lineOrder: opt(lineOrder), presetId: str, presets: list(ref('DisplayPreset')),
     }),
     heat: def<T.HeatSettings>({
       recencyWeight: num, unreadWeight: num, viewsWeight: num, priorityWeight: num, recencyHalfLifeHours: num, viewsHalfLifeDays: num, coldColor: color, warmColor: color, hotColor: color,
@@ -257,6 +276,7 @@ const ROUTES: Record<string, Route> = {
   'DELETE /rules/:id | Règles | Supprimer, avec ce qu’elle seule avait posé': {},
   'POST /rules/preview | Règles | Voir ce qu’une règle attraperait': { body: object({ conditions: ref('RuleConditions') }), ok: ref('RulePreview') },
   'POST /rules/:id/apply | Règles | Appliquer au courrier déjà reçu': { ok: object({ matched: int }) },
+  'POST /rules/reorder | Règles | Ordonner': { body: ids },
   'POST /rules/suggest | Règles | Règle préremplie depuis un message': { body: object({ messageId: id }), ok: ref('RuleInput') },
   'GET /settings | Réglages | Lire': { ok: ref('Settings') },
   'PATCH /settings | Réglages | Modifier (correctif partiel, en profondeur)': { body: { type: 'object' }, ok: ref('Settings') },

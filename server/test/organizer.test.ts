@@ -43,6 +43,23 @@ async function receive(mail: { from?: string; subject: string; text?: string; re
 }
 const onLabel = (l: Label, scope: 'conversation' | 'message' = 'conversation') => ({ kind: 'label' as const, labelId: l.id, scope });
 
+describe('taille et dossier du dernier message', () => {
+  it('dans chaque liste, quel que soit le tri, et dans le détail', async () => {
+    for (const sort of ['date', 'heat']) {
+      const { items } = await api<Page<ConversationSummary>>('GET', `/conversations?view=all&sort=${sort}&limit=20`);
+      expect(items.length).toBeGreaterThan(3);
+      for (const c of items) {
+        const last = (await detail(c.id)).messages.at(-1)!;
+        expect(last.size).toBeGreaterThan(0);
+        expect(last.folderName).toBeTruthy();
+        expect(c).toMatchObject({ size: last.size, lastFolder: { accountId: last.accountId, role: last.folderRole, name: last.folderName } });
+      }
+    }
+    const flat = (await api<Page<MessageSummary>>('GET', '/messages?view=inbox')).items;
+    expect(flat.every((m) => (m.size ?? 0) > 0 && m.folderName === 'Boîte de réception')).toBe(true);
+  });
+});
+
 describe('libellés à la main', () => {
   it('crée, valide, ordonne, supprime', async () => {
     const a = await label('Ordre A', { priority: 3, color: '#112233', notify: { sound: true } });
@@ -232,6 +249,22 @@ describe('règles', () => {
     w.s.app.ctx.rules.invalidate();
     for (let i = 0; i < 3; i++) await receive({ subject: `${'q'.repeat(60)}! ${i}` });
     expect((await api<Rule[]>('GET', '/rules')).find((x) => x.id === ok.id)).toMatchObject({ enabled: false, error: expect.stringContaining('désactivée') });
+    await api('DELETE', `/labels/${l.id}`);
+  });
+});
+
+describe('ordre des règles', () => {
+  it('se change, et vaut pour le courrier à venir', async () => {
+    const conditions = { match: 'all' as const, participants: { values: ['ordre@exemple.org'], fields: ['from' as const], mode: 'any' as const } };
+    const l = await label('Ordre');
+    const [low, high] = [await rule({ name: 'Basse', conditions, target: onLabel(l), actions: { setPriority: 1 } }), await rule({ name: 'Haute', conditions, target: onLabel(l), actions: { setPriority: 3 } })];
+    const priority = async (subject: string) => (await detail((await receive({ subject, from: 'ordre@exemple.org' })).conversationId)).priority;
+    expect(await priority('Ordre un')).toBe(3);
+    const others = (await api<Rule[]>('GET', '/rules')).map((r) => r.id).filter((id) => id !== low.id && id !== high.id);
+    await api('POST', '/rules/reorder', { ids: [high.id, 'inconnue', low.id] });
+    expect((await api<Rule[]>('GET', '/rules')).map((r) => r.id)).toEqual([high.id, low.id, ...others]);
+    expect(await priority('Ordre deux')).toBe(1);
+    expect((await w.s.call('POST', '/rules/reorder', { ids: 'x' })).status).toBe(400);
     await api('DELETE', `/labels/${l.id}`);
   });
 });

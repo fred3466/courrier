@@ -606,6 +606,18 @@ export class RuleService {
     });
   }
 
+  /** Change l'ordre d'application, pour le courrier à venir : ce qui est déjà rangé ne bouge pas. */
+  reorder(body: unknown): void {
+    const ids = asObject(body).ids;
+    if (!Array.isArray(ids) || ids.some((x) => typeof x !== 'string')) throw invalid('Champ « ids » invalide.');
+    const { db } = this.ctx;
+    const current = this.list().map((r) => r.id);
+    const wanted = [...new Set(ids as Id[])].filter((id) => current.includes(id));
+    const set = prep(db, 'UPDATE rules SET position = ? WHERE id = ?');
+    db.transaction(() => [...wanted, ...current.filter((id) => !wanted.includes(id))].forEach((id, i) => set.run(i, id)))();
+    this.invalidate();
+  }
+
   remove(id: Id): void {
     const rule = this.find(id);
     this.ctx.journal.mutate([], (touched, watch) => this.detach(id, touched, watch));

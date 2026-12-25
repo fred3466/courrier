@@ -16,6 +16,17 @@ export function serverFormOf(found: DiscoverResult): ServerForm {
   };
 }
 
+const site = (host: string): string => host.trim().toLowerCase().split('.').slice(-2).join('.');
+
+/**
+ * Première configuration proposée (0 : la principale, puis les autres) chez un hébergeur où l'adresse n'est pas encore, ou -1.
+ * « imap.mailo.com » et « mail.mailo.com » mènent à la même boîte : on compare les domaines, pas les noms complets.
+ */
+export function firstOtherServer(found: DiscoverResult, takenHosts: string[]): number {
+  const taken = new Set(takenHosts.map(site));
+  return [...(found.imap ? [found.imap] : []), ...(found.alternatives ?? []).map((a) => a.imap)].findIndex((e) => !taken.has(site(e.host)));
+}
+
 /** Port habituel d'un protocole selon la sécurité choisie. */
 export function usualPort(kind: 'imap' | 'smtp', security: Security): number {
   if (kind === 'imap') return security === 'tls' ? 993 : 143;
@@ -119,7 +130,8 @@ export function buildAccountInput(args: {
     displayName: args.displayName.trim() || found.email,
     label: args.label.trim() || undefined,
     color: args.color,
-    providerId: found.providerId,
+    // Un autre serveur que celui du fournisseur reconnu n'en a pas les particularités (copie des envois, par exemple).
+    providerId: found.imap && site(found.imap.host) !== site(form.imap.host) ? undefined : found.providerId,
     imap: { ...form.imap, host: form.imap.host.trim() },
     smtp: { ...form.smtp, host: form.smtp.host.trim() },
     username: form.username.trim(),

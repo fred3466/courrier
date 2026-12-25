@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import fs from 'node:fs';
 import type { Address, Id, IsoDate } from '@courrier/shared';
 
 /** Identifiant opaque, court et sûr dans une URL. */
@@ -16,6 +17,33 @@ export function parseJson<T>(text: string | null | undefined, fallback: T): T {
     return JSON.parse(text) as T;
   } catch {
     return fallback;
+  }
+}
+
+/**
+ * Efface un fichier ou un dossier sans jamais échouer. Sous Windows, un antivirus ou une lecture en cours peut le retenir
+ * un moment : ce ménage ne doit pas faire croire, par exemple, qu'un envoi a échoué. Vrai si c'est fait.
+ */
+export function removeQuietly(target: string): boolean {
+  try {
+    fs.rmSync(target, { recursive: true, force: true, maxRetries: 2, retryDelay: 50 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Renomme, en insistant un peu quand un antivirus retient le fichier tout juste écrit (Windows). */
+export async function renameWithRetry(from: string, to: string): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      fs.renameSync(from, to);
+      return;
+    } catch (err) {
+      const code = (err as { code?: string }).code ?? '';
+      if (attempt >= 6 || !['EPERM', 'EACCES', 'EBUSY'].includes(code)) throw err;
+      await sleep(50 * attempt);
+    }
   }
 }
 

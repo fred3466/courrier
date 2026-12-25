@@ -48,14 +48,14 @@ function useSentenceContext(ids: Id[]): SentenceContext {
 const targetIds = (rules: Array<Pick<Rule, 'target'>>): Id[] => rules.flatMap((r) => (r.target.kind === 'conversation' && r.target.conversationId ? [r.target.conversationId] : []));
 
 /** Liste de règles ; `labelId` ne garde que celles qui alimentent ce libellé. */
-export function RuleList({ rules, onChanged, onOpen }: { rules: Rule[]; onChanged: () => void; onOpen: (rule: Rule) => void }) {
+export function RuleList({ rules, onChanged, onOpen, onMove }: { rules: Rule[]; onChanged: () => void; onOpen: (rule: Rule) => void; onMove?: (index: number, delta: number) => void }) {
   const client = useClient();
   const store = useStore();
   const ctx = useSentenceContext(targetIds(rules));
   const [busy, setBusy] = useState<Id | null>(null);
   return (
     <ul className="item-list">
-      {rules.map((rule) => (
+      {rules.map((rule, index) => (
         <li key={rule.id} className={`rule-row${rule.enabled ? '' : ' is-off'}`}>
           <button type="button" className="rule-main" onClick={() => onOpen(rule)}>
             <strong>{rule.name}</strong>
@@ -70,25 +70,32 @@ export function RuleList({ rules, onChanged, onOpen }: { rules: Rule[]; onChange
               </small>
             ) : null}
           </button>
-          <label className="folder-switch">
-            <input
-              type="checkbox"
-              role="switch"
-              aria-label={`Règle « ${rule.name} » active`}
-              checked={rule.enabled}
-              disabled={busy === rule.id}
-              onChange={(e) => {
-                setBusy(rule.id);
-                void store
-                  .attempt(() => client.updateRule(rule.id, { enabled: e.target.checked }))
-                  .then(() => {
-                    setBusy(null);
-                    onChanged();
-                  });
-              }}
-            />
-            <span className="switch" aria-hidden="true" />
-          </label>
+          {onMove ? (
+            <span className="label-move">
+              <IconButton icon="arrowUp" label={`Monter « ${rule.name} »`} disabled={index === 0} onClick={() => onMove(index, -1)} />
+              <IconButton icon="arrowDown" label={`Descendre « ${rule.name} »`} disabled={index === rules.length - 1} onClick={() => onMove(index, 1)} />
+            </span>
+          ) : (
+            <label className="folder-switch">
+              <input
+                type="checkbox"
+                role="switch"
+                aria-label={`Règle « ${rule.name} » active`}
+                checked={rule.enabled}
+                disabled={busy === rule.id}
+                onChange={(e) => {
+                  setBusy(rule.id);
+                  void store
+                    .attempt(() => client.updateRule(rule.id, { enabled: e.target.checked }))
+                    .then(() => {
+                      setBusy(null);
+                      onChanged();
+                    });
+                }}
+              />
+              <span className="switch" aria-hidden="true" />
+            </label>
+          )}
         </li>
       ))}
     </ul>
@@ -98,8 +105,18 @@ export function RuleList({ rules, onChanged, onOpen }: { rules: Rule[]; onChange
 export function RulesView() {
   const client = useClient();
   const nav = useNav();
+  const store = useStore();
   const loaded = useLoaded<Rule[]>('rules', () => client.listRules(), 0);
   const rules = loaded.data ?? [];
+  const [arranging, setArranging] = useState(false);
+  const canArrange = !!client.reorderRules && rules.length > 1;
+  const move = (index: number, delta: number) => {
+    const ids = rules.map((r) => r.id);
+    const [moved] = ids.splice(index, 1);
+    if (!moved) return;
+    ids.splice(index + delta, 0, moved);
+    void store.attempt(async () => client.reorderRules?.(ids)).then(() => loaded.reload());
+  };
   return (
     <SectionShell title="Règles" action={<IconButton icon="plus" label="Nouvelle règle" onClick={() => nav.editRule()} />}>
       {loaded.status === 'loading' ? <Spinner /> : null}
@@ -109,8 +126,15 @@ export function RulesView() {
       ) : null}
       {rules.length > 0 ? (
         <>
-          <p className="settings-intro">Appliquées de haut en bas à chaque message reçu. Toutes celles qui correspondent s'appliquent.</p>
-          <RuleList rules={rules} onChanged={loaded.reload} onOpen={(rule) => nav.editRule({ ruleId: rule.id })} />
+          <p className="settings-intro">
+            Appliquées de haut en bas à chaque message reçu. Toutes celles qui correspondent s'appliquent : pour la priorité, la dernière l'emporte ; pour la conversation, la première.
+          </p>
+          {canArrange ? (
+            <button type="button" className={`btn is-small rules-arrange${arranging ? ' is-primary' : ''}`} onClick={() => setArranging((a) => !a)}>
+              {arranging ? 'Terminé' : 'Réordonner'}
+            </button>
+          ) : null}
+          <RuleList rules={rules} onChanged={loaded.reload} onOpen={(rule) => nav.editRule({ ruleId: rule.id })} {...(arranging && canArrange ? { onMove: move } : {})} />
         </>
       ) : null}
     </SectionShell>

@@ -1,0 +1,22 @@
+# docker compose up -d --build
+# Réglages facultatifs dans un fichier .env à côté : COURRIER_BIND, COURRIER_PORT, COURRIER_BASE_URL, TZ.
+services:
+  courrier:
+    build: .
+    image: courrier:local
+    restart: unless-stopped
+    init: true
+    ports:
+      # Cette machine seulement. Pour le réseau local : COURRIER_BIND=0.0.0.0 (sans HTTPS : ni notifications, ni installation).
+      - "${COURRIER_BIND:-127.0.0.1}:${COURRIER_PORT:-8080}:8080"
+    environment:
+      TZ: ${TZ:-Europe/Paris} # heures de silence, dates des citations
+      COURRIER_BASE_URL: ${COURRIER_BASE_URL:-}
+    volumes:
+      - courrier-data:/data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+volumes:
+  courrier-data:

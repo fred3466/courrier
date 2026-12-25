@@ -1,6 +1,6 @@
 # Courrier — document de reprise
 
-Résumé de la conversation de conception du 24 décembre 2026, pour qu'une nouvelle conversation (ou un nouveau développeur) puisse continuer sans rien redemander. État arrêté à 17 h 56.
+Résumé de la conversation de conception du 24 décembre 2026, pour qu'une nouvelle conversation (ou un nouveau développeur) puisse continuer sans rien redemander. État arrêté au 25 décembre 2026, 1 h 15.
 
 ## 1. Le besoin
 
@@ -25,38 +25,38 @@ Client e-mail personnel « très intégré, très synthétique, très efficace �
 |---|---|
 | Forme | Application web installable (PWA) + serveur de synchro, pas d'Android natif |
 | Technique | Node/TypeScript, Fastify, SQLite ; interface React + Vite |
-| Hébergement | Serveur HP du réseau familial ; accès extérieur par tunnel privé, pas de port ouvert (à régler à la livraison) |
-| Gmail | Mot de passe d'application pour l'usage personnel. OAuth « Se connecter avec Google » reporté à une version distribuée (validation Google longue, audit annuel) |
+| Hébergement | Serveur HP sous **Windows Server** (version à confirmer), sans Docker, tâche planifiée au démarrage. Machine partagée avec le fils de Fred |
+| Accès extérieur | Tailscale, HTTPS par `tailscale serve`, aucun port ouvert |
+| Gmail | Mot de passe d'application. OAuth « Se connecter avec Google » reporté à une version distribuée (validation Google longue, audit annuel) |
+| Affichage | Entièrement paramétrable, façon AquaMail ; préréglages Courrier, Classique, Compact. Pas de triangle de coin |
 | Hors périmètre du prototype | Connexion Google en un clic, mode hors ligne |
-| Modèle | Fable 5.2 ; repli prévu sur Opus 5.6 pour les phases 4 à 6 si le quota s'épuise |
-| Organisation | Phase 1 dans la conversation, puis 4 sous-agents : phase 2 (xhigh), phases 3 + 6 (high), phases 4 + 5 (high), phase 7 (xhigh) |
+| Modèle | Opus 5.6 a remplacé Fable 5.2, trop gourmand pour le quota (validé par Fred) |
 | Bilan tokens | En fin de phase seulement |
-| Code | Dépôt privé https://github.com/fred3466/courrier, chaque phase poussée une fois terminée et testée |
+| Code | Dépôt privé https://github.com/fred3466/courrier, branche `main` |
 
 ## 3. Comptes à brancher pour l'essai
 
 - Un compte Gmail personnel : mot de passe d'application, validation en deux étapes requise.
-- Une adresse sur `bourguere.com` : les MX du domaine sont `mx.mailo.com` et `pve.bourguere.com` (serveur personnel). Connexion IMAP/SMTP par mot de passe ; l'assistant d'ajout doit proposer les deux serveurs.
+- Une adresse sur `bourguere.com` : deux MX de même priorité, `mx.mailo.com` et `pve.bourguere.com` (serveur personnel). **Question ouverte** : l'un transmet-il tout à l'autre ? Sinon, ajouter l'adresse deux fois, une par serveur (prévu par l'assistant).
 
 Les mots de passe se saisissent uniquement dans l'application, jamais dans une conversation.
 
 ## 4. Avancement
 
-| Phase | Contenu | État |
-|---|---|---|
-| 1 | Architecture, données, contrat d'API, logique partagée (13 tests au vert) | Terminée, sur `main` |
-| 2 | Socle du serveur, synchro IMAP/SMTP, vues unifiées, brouillons, envoi | Commencée puis interrompue par la limite d'usage. Socle, authentification, base et détection des fournisseurs écrits, **ni testés ni relus** |
-| 3 + 6 | Conversations, règles, libellés, chaleur, notifications, interopérabilité | À faire, après la phase 2 |
-| 4 | Cœur de l'interface mobile, aperçu autonome avec données fictives | Commencée : données fictives et client de démonstration écrits, écrans à faire |
-| 5 | Ajout de compte assisté, éditeur de règles, réglages de notifications | À faire, après la phase 4 |
-| 7 | Intégration, tests de bout en bout, revue indépendante | À faire |
-| — | Installation sur le serveur HP, essai sur les vrais comptes | À faire avec Fred |
+Les sept phases sont terminées et sur `main` : serveur, organisation du courrier, interface, configuration, interopérabilité, affichage paramétrable, revue indépendante. Tests : shared 13, server 142, web 65. La revue (`docs/REVIEW.md`) a trouvé 33 défauts, dont 4 critiques, tous corrigés.
 
-Le code inachevé des phases 2 et 4 est sauvegardé sur la branche `wip/phases-2-4` : **ni testé ni relu**, à ne pas fusionner dans `main` en l'état. Pour reprendre ailleurs, partir de cette branche, puis `npm install` dans `server/` et `web/`.
+**Jamais essayé** : Windows, un vrai fournisseur (Gmail, Mailo, serveur personnel), un vrai S25, les notifications push réelles.
+
+**Prochaine étape** : installation avec Fred et son fils, le 25 décembre vers 10 h, en suivant `docs/INSTALL.md` (environ 45 min), puis branchement prudent des comptes (§6 du guide). Garder AquaMail en parallèle.
+
+Les branches `wip/*` sont d'anciennes sauvegardes, sans utilité.
 
 ## 5. Où lire la suite
 
 - `docs/ARCHITECTURE.md` : principes, modèle, synchro, fils, sécurité, conventions.
+- `docs/INSTALL.md` : installation, sauvegarde, mise à jour, dépannage.
+- `docs/REVIEW.md` : défauts trouvés et limites connues.
+- `docs/INTEROP.md` : relier d'autres logiciels.
 - `docs/API.md` : routes REST, contrat entre serveur et interface.
 - `docs/schema.sql` : schéma SQLite de référence.
 - `shared/src/` : types et logique partagée. À réutiliser, jamais à réécrire.

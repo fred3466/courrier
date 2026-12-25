@@ -76,6 +76,16 @@ describe('couleur, priorité, chaleur', () => {
   });
 });
 
+describe('règles', () => {
+  it('se réordonnent, les absentes gardant leur place à la suite', async () => {
+    const ids = (await client.listRules()).map((r) => r.id);
+    expect(ids.length).toBeGreaterThan(2);
+    const last = ids[ids.length - 1]!;
+    await client.reorderRules([last]);
+    expect((await client.listRules()).map((r) => r.id)).toEqual([last, ...ids.slice(0, -1)]);
+  });
+});
+
 describe('regroupements', () => {
   it('poser puis retirer un libellé', async () => {
     const conv = await plain();

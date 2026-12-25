@@ -4,7 +4,7 @@ import type { Account, ConversationSummary, DiscoverResult, Label, NotificationS
 import { DemoClient } from '../src/api/demo';
 import { ApiError } from '../src/api/errors';
 import { HttpClient } from '../src/api/http';
-import { cleanPassword, explainTest, formProblem, serverFormOf, suggestDisplayName, suggestLabel, withSecurity } from '../src/lib/account-form';
+import { buildAccountInput, firstOtherServer, cleanPassword, explainTest, formProblem, serverFormOf, suggestDisplayName, suggestLabel, withSecurity } from '../src/lib/account-form';
 import { frenchSpaces } from '../src/lib/format';
 import { exampleMoments, outcome, policyText } from '../src/lib/notify';
 import { domainOf, parseParticipant, ruleSentence, sentenceText, suggestRuleName } from '../src/lib/rule-sentence';
@@ -44,6 +44,25 @@ describe('ajout de compte', () => {
     expect(suggestDisplayName('camille.martin@exemple.fr')).toBe('Camille Martin');
     expect(suggestDisplayName('contact@exemple.fr')).toBe('');
     expect(suggestLabel('x@atelier.fr')).toBe('Atelier');
+  });
+});
+
+describe('même adresse sur un second serveur', () => {
+  const at = (host: string) => ({ host, port: 993, security: 'tls' as const });
+  const pair = (host: string) => ({ label: host, imap: at(host), smtp: at(host) });
+  const found = { email: 'moi@mondomaine.fr', domain: 'mondomaine.fr', authKind: 'password' as const, source: 'mx' as const, confidence: 'medium' as const, imap: at('imap.mailo.com'), smtp: at('smtp.mailo.com'), alternatives: [pair('mail.mailo.com'), pair('pve.mondomaine.fr')] };
+
+  it('propose l’autre hébergeur, jamais la même boîte sous un autre nom', () => {
+    expect(firstOtherServer(found, [])).toBe(0);
+    expect(firstOtherServer(found, ['imap.mailo.com'])).toBe(2);
+    expect(firstOtherServer(found, ['pve.mondomaine.fr'])).toBe(0);
+    expect(firstOtherServer(found, ['pve.mondomaine.fr', 'mail.mailo.com'])).toBe(-1);
+  });
+
+  it('n’attribue pas au serveur personnel les particularités du fournisseur reconnu', () => {
+    const input = (host: string) => buildAccountInput({ found: { ...found, providerId: 'mailo' }, form: { imap: at(host), smtp: at(host), username: 'moi' }, password: 'x', displayName: 'Moi', label: '', color: '#112233', syncDays: 90 });
+    expect(input('mail.mailo.com').providerId).toBe('mailo');
+    expect(input('pve.mondomaine.fr').providerId).toBeUndefined();
   });
 });
 

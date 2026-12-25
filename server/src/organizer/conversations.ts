@@ -71,8 +71,25 @@ export class ConversationService {
   summaries(ids: Id[]): ConversationSummary[] {
     if (ids.length === 0) return [];
     const rows = prep(this.ctx.db, 'SELECT * FROM conversations WHERE id IN (SELECT value FROM json_each(?))').all(JSON.stringify(ids)) as ConversationRow[];
-    const byId = new Map(this.toSummaries(rows).map((s) => [s.id, s]));
+    const byId = new Map(this.withLastMessage(this.toSummaries(rows)).map((s) => [s.id, s]));
     return ids.map((id) => byId.get(id)).filter((s): s is ConversationSummary => s !== undefined);
+  }
+
+  /** Taille et dossier du dernier message. À part, car `list()` calcule jusqu'à 2 000 résumés pour n'en renvoyer qu'une page. */
+  private withLastMessage(items: ConversationSummary[]): ConversationSummary[] {
+    if (items.length === 0) return items;
+    const rows = prep(
+      this.ctx.db,
+      `SELECT ${MESSAGE_LIST_COLUMNS} FROM conversations c JOIN messages m ON m.conversation_id = c.id AND m.date = c.last_message_at
+       JOIN folders f ON f.id = m.folder_id WHERE c.id IN (SELECT value FROM json_each(?))`,
+    ).all(JSON.stringify(items.map((s) => s.id))) as MessageListRow[];
+    const byConversation = new Map<Id | null, MessageListRow[]>();
+    for (const r of rows) byConversation.set(r.conversation_id, [...(byConversation.get(r.conversation_id) ?? []), r]);
+    return items.map((s) => {
+      const last = visibleMessages(byConversation.get(s.id) ?? []).visible.at(-1);
+      if (!last) return s;
+      return { ...s, ...(last.size > 0 ? { size: last.size } : {}), lastFolder: { accountId: last.account_id, role: last.folder_role, name: last.folder_name } };
+    });
   }
 
   toSummaries(rows: ConversationRow[]): ConversationSummary[] {
@@ -188,7 +205,7 @@ export class ConversationService {
       const page = rows.slice(0, limit);
       const last = page[page.length - 1];
       return {
-        items: this.toSummaries(page),
+        items: this.withLastMessage(this.toSummaries(page)),
         nextCursor: rows.length > limit && last ? encodeCursor({ p: last.pinned, d: last.last_message_at, i: last.id }) : null,
         total,
       };
@@ -207,7 +224,7 @@ export class ConversationService {
       const at = all.findIndex((s) => s.id === cur.i);
       start = at >= 0 ? at + 1 : Math.max(0, cur.n);
     }
-    const items = all.slice(start, start + limit);
+    const items = this.withLastMessage(all.slice(start, start + limit));
     const last = items[items.length - 1];
     return {
       items,

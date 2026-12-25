@@ -69,6 +69,8 @@ function imapDate(d: Date): string {
 
 export class FakeImap {
   private readonly sockets = new Set<Socket>();
+  /** Lignes de commande reçues, sans leur étiquette (« UID STORE 3 +FLAGS … ») : pour vérifier ce que Courrier demande. */
+  readonly commands: string[] = [];
 
   private constructor(
     private readonly server: HoodiecrowServer,
@@ -77,6 +79,13 @@ export class FakeImap {
   ) {
     server.server.on('connection', (socket: Socket) => {
       this.sockets.add(socket);
+      socket.on('data', (data: Buffer) => {
+        for (const line of data.toString('latin1').split('\r\n')) {
+          const command = /^[A-Z0-9]+ ([A-Z].*)$/i.exec(line)?.[1];
+          if (command && !/^LOGIN|^AUTHENTICATE/i.test(command)) this.commands.push(command);
+        }
+        if (this.commands.length > 5000) this.commands.splice(0, 1000);
+      });
       socket.on('close', () => this.sockets.delete(socket));
     });
   }
@@ -138,6 +147,15 @@ export class FakeImap {
     return () => this.server.setCommandHandler(command, original);
   }
 
+  /** Remplace le traitement d'une commande ; `next` appelle le traitement d'origine. Renvoie la fonction qui rétablit. */
+  intercept(command: string, handler: (args: { connection: any; parsed: any; data: any; callback: () => void }, next: () => void) => void): () => void {
+    const original = this.server.getCommandHandler(command);
+    this.server.setCommandHandler(command, (connection, parsed, data, callback) => {
+      handler({ connection, parsed, data, callback }, () => original(connection, parsed, data, callback));
+    });
+    return () => this.server.setCommandHandler(command, original);
+  }
+
   dropConnections(): void {
     for (const socket of [...this.sockets]) socket.destroy();
   }
@@ -161,6 +179,10 @@ export class FakeSmtp {
   readonly received: ReceivedMail[] = [];
   /** Réponse d'erreur à la réception du message, si définie. */
   rejectWith: string | null = null;
+  /** Adresses refusées une à une (RCPT TO). */
+  readonly refusedRecipients = new Set<string>();
+  /** Reçoit le message, puis coupe sans répondre : l'expéditeur ne peut pas savoir s'il est parti. */
+  hangUpAfterData = false;
   onMail: ((mail: ReceivedMail) => void) | null = null;
   private server!: SMTPServer;
   port = 0;
@@ -173,6 +195,7 @@ export class FakeSmtp {
       disabledCommands: ['STARTTLS'],
       onAuth: (auth, _session, cb) =>
         auth.username === options.user && auth.password === options.password ? cb(null, { user: auth.username }) : cb(new Error('Identifiants refusés')),
+      onRcptTo: (address, _session, cb) => (self.refusedRecipients.has(address.address) ? cb(Object.assign(new Error('Boîte inconnue'), { responseCode: 550 })) : cb()),
       onData: (stream, session, cb) => {
         const chunks: Buffer[] = [];
         stream.on('data', (c: Buffer) => chunks.push(c));
@@ -184,6 +207,7 @@ export class FakeSmtp {
             raw: Buffer.concat(chunks).toString('binary'),
           };
           self.received.push(mail);
+          if (self.hangUpAfterData) return self.dropConnections();
           cb(null, 'Accepté');
           self.onMail?.(mail);
         });
@@ -193,6 +217,10 @@ export class FakeSmtp {
     await new Promise<void>((resolve) => self.server.listen(0, '127.0.0.1', resolve));
     self.port = (self.server.server.address() as AddressInfo).port;
     return self;
+  }
+
+  dropConnections(): void {
+    for (const c of (this.server as unknown as { connections: Set<{ _socket: Socket }> }).connections) c._socket.destroy();
   }
 
   stop(): Promise<void> {

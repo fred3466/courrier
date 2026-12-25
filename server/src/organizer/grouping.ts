@@ -80,7 +80,7 @@ export class GroupingService {
     if (ids.length > 200) throw invalid('Trop de conversations à fusionner en une fois (200 au plus).');
     const rows = ids.map((id) => conversations.row(id));
     const firstAt = (id: Id): string => (prep(db, 'SELECT MIN(date) AS d FROM messages WHERE conversation_id = ?').get(id) as { d: string | null }).d ?? '9999';
-    const [target, ...sources] = rows.map((r) => ({ id: r.id, at: firstAt(r.id) })).sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id)).map((r) => r.id);
+    const [target, ...sources] = rows.map((r) => ({ id: r.id, at: firstAt(r.id), created: r.created_at })).sort((a, b) => a.at.localeCompare(b.at) || a.created.localeCompare(b.created) || a.id.localeCompare(b.id)).map((r) => r.id);
     if (!target) throw invalid('Fusion impossible.');
     const top = rows.filter((r) => r.priority !== null).sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0))[0];
     journal.mutate(ids, (touched) => {

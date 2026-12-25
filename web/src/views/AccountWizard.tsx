@@ -10,7 +10,7 @@ import { ApiError, errorMessage } from '../api/errors';
 import { Icon } from '../components/Icon';
 import { ServerFields } from '../components/ServerFields';
 import { IconButton, Segmented, Swatches } from '../components/ui';
-import { HISTORY_OPTIONS, buildAccountInput, describeEndpoint, explainTest, formProblem, serverFormOf, suggestDisplayName, suggestLabel } from '../lib/account-form';
+import { HISTORY_OPTIONS, buildAccountInput, describeEndpoint, explainTest, formProblem, serverFormOf, suggestDisplayName, suggestLabel, firstOtherServer } from '../lib/account-form';
 import type { ServerForm } from '../lib/account-form';
 import { frenchSpaces } from '../lib/format';
 import { colorVar } from '../lib/color';
@@ -91,14 +91,18 @@ export function AccountWizard({ welcome = false }: { welcome?: boolean }) {
     guard(async () => {
       const address = email.trim();
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address)) throw new ApiError('invalid', 'Écrivez une adresse complète, comme camille@exemple.fr.');
-      if (accounts.some((a) => a.email.toLowerCase() === address.toLowerCase())) throw new ApiError('conflict', 'Ce compte est déjà dans Courrier.');
       const result = await client.discoverAccount(address);
+      // Même adresse, autre serveur : permis (courrier réparti entre deux MX). On propose alors le premier qui manque.
+      const taken = accounts.filter((a) => a.email.toLowerCase() === address.toLowerCase()).map((a) => a.imap.host);
+      const free = firstOtherServer(result, taken);
+      if (taken.length > 0 && free < 0) throw new ApiError('conflict', 'Ce compte est déjà dans Courrier.');
+      const other = taken.length > 0 && free > 0 ? result.alternatives?.[free - (result.imap ? 1 : 0)] : undefined;
       setFound(result);
-      setForm(serverFormOf(result));
-      setChoice(0);
+      setForm({ ...serverFormOf(result), ...(other ? { imap: { ...other.imap }, smtp: { ...other.smtp } } : {}) });
+      setChoice(other ? free : 0);
       setTest(null);
       setAdvanced(!result.imap?.host || !result.smtp?.host);
-      setLabel(suggestLabel(result.email, result.providerName));
+      setLabel(other?.label ?? suggestLabel(result.email, result.providerName));
       setDisplayName((n) => n || accounts[0]?.displayName || suggestDisplayName(result.email));
       setStep('secret');
     });

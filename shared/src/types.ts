@@ -190,6 +190,10 @@ export interface MessageSummary {
   direction: 'in' | 'out';
   /** Libellés posés sur ce message précis (en plus de ceux de la conversation). */
   labelIds: Id[];
+  /** Taille du message en octets, pièces jointes comprises ; absente si inconnue. */
+  size?: number;
+  /** Nom du dossier, utile quand `folderRole` ne suffit pas ('other', 'all'). */
+  folderName?: string;
 }
 
 export interface MessageDetail extends MessageSummary {
@@ -272,6 +276,10 @@ export interface ConversationSummary {
   /** Au moins un message dans une boîte de réception. */
   inInbox: boolean;
   identity: ConversationIdentity;
+  /** Taille du dernier message, en octets ; absente si inconnue. */
+  size?: number;
+  /** Compte et dossier où se trouve le dernier message. */
+  lastFolder?: { accountId: Id; role: FolderRole; name: string };
 }
 
 export interface ConversationDetail extends ConversationSummary {
@@ -486,6 +494,40 @@ export interface Draft extends DraftInput {
 
 export type SwipeAction = 'none' | 'archive' | 'trash' | 'toggleRead' | 'flag' | 'label' | 'priority';
 
+/** Lignes de texte d'un élément de liste. */
+export type RowLine = 'subject' | 'who' | 'preview';
+
+/** Aspect d'une ligne lue ou non lue ; null = valeur du thème. */
+export interface RowStateStyle {
+  subject: string | null;
+  bold: boolean | null;
+  background: string | null;
+}
+
+/** Couleurs des lignes, séparément pour chaque thème et chaque état. */
+export interface RowColors {
+  light: { unread: RowStateStyle; read: RowStateStyle };
+  dark: { unread: RowStateStyle; read: RowStateStyle };
+}
+
+/** Ce qu'un préréglage mémorise : la présentation des lignes, ni le thème, ni le tri, ni les balayages. */
+export type DisplayLook = Required<
+  Pick<
+    DisplaySettings,
+    | 'density' | 'lineOrder' | 'previewLines' | 'previewHeight' | 'senderFormat' | 'boldWho' | 'textScale'
+    | 'showAvatars' | 'showAccountStripe' | 'accountTab' | 'sizePlace' | 'datePlace' | 'dateFormat' | 'starPlace'
+    | 'showLabelChips' | 'chipsPlace' | 'showAttachmentIcon' | 'attachmentPlace' | 'showPriorityBadge' | 'priorityPlace'
+    | 'showMessageCount' | 'showUnreadCount' | 'showHeatBar' | 'colorTarget' | 'colorSource' | 'cornerMarker' | 'rowColors'
+  >
+>;
+
+/** Préréglage enregistré par l'utilisateur. */
+export interface DisplayPreset {
+  id: Id;
+  name: string;
+  look: DisplayLook;
+}
+
 /** Présentation des listes, entièrement réglable (inspirée d'AquaMail). */
 export interface DisplaySettings {
   theme: 'system' | 'light' | 'dark';
@@ -500,17 +542,50 @@ export interface DisplaySettings {
   showHeatBar: boolean;
   showPriorityBadge: boolean;
   showAttachmentIcon: boolean;
-  /** Expéditeur en première ligne (sinon le sujet). */
+  /** Expéditeur en première ligne (sinon le sujet) ; ignoré si `lineOrder` est fourni. */
   senderFirst: boolean;
   groupByDate: boolean;
-  /** Comment la couleur de conversation est rendue. */
-  colorTarget: 'stripe' | 'background' | 'dot';
-  dateFormat: 'relative' | 'absolute';
+  /** Comment la couleur de repère est rendue. */
+  colorTarget: 'none' | 'stripe' | 'background' | 'dot';
+  dateFormat: 'relative' | 'absolute' | 'absoluteTime';
   defaultSort: SortMode;
   /** Boîte de réception en conversations ou en messages à plat. */
   inboxMode: 'conversations' | 'messages';
   swipeLeft: SwipeAction;
   swipeRight: SwipeAction;
+
+  /** Ordre des trois lignes ; absent : déduit de `senderFirst`. */
+  lineOrder?: RowLine[];
+  /** 'content' : la hauteur suit le texte ; 'fixed' : `previewLines` lignes toujours réservées. */
+  previewHeight: 'content' | 'fixed';
+  senderFormat: 'name' | 'nameAddress' | 'address';
+  /** Interlocuteurs en gras tant qu'il reste du non lu. */
+  boldWho: boolean;
+  /** Taille de chaque texte, de 0,7 à 1,5, multipliée par `fontScale`. */
+  textScale: { subject: number; who: number; preview: number };
+  /** Onglet à la couleur du compte, collé au bord supérieur. */
+  accountTab: 'none' | 'name' | 'address' | 'addressFolder';
+  /** Taille du message : onglet en haut à droite, ou colonne de droite. */
+  sizePlace: 'none' | 'tab' | 'column';
+  datePlace: 'none' | 'line' | 'column';
+  /** 'icons' : seulement si le suivi est posé ; 'column' : toujours visible, à toucher. */
+  starPlace: 'none' | 'icons' | 'column';
+  chipsPlace: 'auto' | 'line' | 'below';
+  /** 'line' : au bout de la deuxième ligne ; 'date' : à côté de la date. */
+  attachmentPlace: 'line' | 'date';
+  /** 'start' : en tête de la première ligne. */
+  priorityPlace: 'date' | 'start';
+  showMessageCount: boolean;
+  showUnreadCount: boolean;
+  /** D'où vient la couleur de repère (liseré, fond, point). */
+  colorSource: 'conversation' | 'heat' | 'account';
+  /** Triangle de couleur dans le coin supérieur gauche. */
+  cornerMarker: 'none' | 'conversation' | 'heat' | 'priority' | 'unread';
+  rowColors: RowColors;
+  /** Préréglage d'où part la présentation actuelle : identifiant intégré ou enregistré. */
+  presetId: Id;
+  /** Préréglages enregistrés par l'utilisateur. */
+  presets: DisplayPreset[];
 }
 
 export interface HeatSettings {

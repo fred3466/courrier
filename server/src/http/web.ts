@@ -40,7 +40,7 @@ export async function registerWeb(app: FastifyInstance, ctx: AppContext): Promis
       cacheControl: false,
       setHeaders: (res, file) => {
         // Les fichiers de Vite portent une empreinte dans leur nom ; le reste doit rester frais.
-        res.setHeader('Cache-Control', /[\\/]assets[\\/]/.test(file) ? 'public, max-age=31536000, immutable' : 'no-cache');
+        res.header('Cache-Control', /[\\/]assets[\\/]/.test(file) ? 'public, max-age=31536000, immutable' : 'no-cache');
       },
     });
   } else {

@@ -62,7 +62,7 @@ try {
   await pause(1500);
   // Aucune action entre-temps : la ligne affichée doit porter l'extrait du nouveau message.
   const row = await page.evaluate((id) => document.querySelector(`.list .row[data-row-id="${id}"]`)?.textContent ?? '', mail?.conversationId);
-  check('un courrier arrive en direct, sans recharger', !!mail && row.includes(mail.snippet.slice(0, 20)), `« ${mail?.subject} » après ${Math.round((Date.now() - started) / 1000)} s : ${row.slice(0, 60)}`);
+  check('un courrier arrive en direct, sans recharger', !!mail && row.replace(/\s/g, ' ').includes(mail.snippet.replace(/\s/g, ' ').slice(0, 20)), `« ${mail?.subject} » après ${Math.round((Date.now() - started) / 1000)} s : ${row.slice(0, 60)}`);
   await tapText('.filterbar .segmented button', 'Chaleur');
 
   // Conversation, corps, réponse envoyée.
@@ -199,6 +199,7 @@ try {
   // Réglage conservé après rechargement.
   await tapText('.bottom-nav button', 'Réglages');
   await tapText('.settings-menu button', 'Affichage');
+  await tapText('button', 'Thème, densité, échelle du texte');
   await tapText('.segmented button', 'Compacte');
   await pause(900);
   await page.reload();

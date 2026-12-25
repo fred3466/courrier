@@ -71,6 +71,7 @@ export function ComposeView(props: { draftId?: Id; mode?: ReplyMode; relatedMess
   const chain = useRef<Promise<void>>(Promise.resolve());
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const closed = useRef(false);
+  const busy = useRef(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const bodyRef = useRef<HTMLTextAreaElement>(null);
 
@@ -225,6 +226,21 @@ export function ComposeView(props: { draftId?: Id; mode?: ReplyMode; relatedMess
   };
 
   const send = async () => {
+    // `sending` n'est à jour qu'au rendu suivant : un double appui passerait entre les deux.
+    if (busy.current) return;
+    busy.current = true;
+    try {
+      await sendNow();
+    } finally {
+      busy.current = false;
+    }
+  };
+
+  const sendNow = async () => {
+    if (uploading > 0) {
+      store.toast('Une pièce jointe est encore en cours d’ajout.', 'error');
+      return;
+    }
     if (fields.to.length + fields.cc.length + fields.bcc.length === 0) {
       store.toast('Ajoutez au moins un destinataire.', 'error');
       return;
@@ -247,7 +263,10 @@ export function ComposeView(props: { draftId?: Id; mode?: ReplyMode; relatedMess
       setSending(false);
       return;
     }
-    store.toast('Message envoyé', 'success');
+    // Des adresses refusées par le serveur : le brouillon est resté, adressé à elles seules.
+    const left = (await client.listDrafts().catch(() => [])).find((d) => d.id === id && d.status === 'error');
+    if (left) store.toast(left.error ?? 'Certains destinataires ont été refusés : voir « Brouillons ».', 'error');
+    else store.toast('Message envoyé', 'success');
     nav.back();
   };
 
@@ -271,8 +290,10 @@ export function ComposeView(props: { draftId?: Id; mode?: ReplyMode; relatedMess
   const removeAttachment = (attachment: AttachmentMeta) => {
     const id = draftId.current;
     if (!id) return;
-    setAttachments((a) => a.filter((x) => x.id !== attachment.id));
-    void store.attempt(() => client.removeDraftAttachment(id, attachment.id));
+    // Retirée de l'écran seulement si elle l'est du message : sinon elle partirait sans qu'on le voie.
+    void store.attempt(() => client.removeDraftAttachment(id, attachment.id)).then((ok) => {
+      if (ok) setAttachments((a) => a.filter((x) => x.id !== attachment.id));
+    });
   };
 
   const saveText =
@@ -294,7 +315,7 @@ export function ComposeView(props: { draftId?: Id; mode?: ReplyMode; relatedMess
         </div>
         <IconButton icon="attach" label="Joindre un fichier" onClick={() => fileInput.current?.click()} />
         <IconButton icon="trash" label="Supprimer le brouillon" onClick={() => void discard()} />
-        <button type="button" className="btn is-primary send-btn" disabled={sending} onClick={() => void send()}>
+        <button type="button" className="btn is-primary send-btn" disabled={sending || uploading > 0} onClick={() => void send()}>
           <Icon name="send" size={17} />
           {sending ? 'Envoi…' : 'Envoyer'}
         </button>

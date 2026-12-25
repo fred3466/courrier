@@ -1,4 +1,4 @@
-import type { NotifyPolicy, Priority, Settings } from './types';
+import type { NotifyPolicy, Priority, RowColors, Settings } from './types';
 
 export const PRIORITY_NAMES: Record<Priority, string> = {
   0: 'Muette',
@@ -33,6 +33,13 @@ const policy = (p: Partial<NotifyPolicy>): NotifyPolicy => ({
   ...p,
 });
 
+const themeRow = () => ({ subject: null, bold: null, background: null });
+/** Aucune couleur imposée : les lignes suivent le thème. */
+export const THEME_ROW_COLORS: RowColors = {
+  light: { unread: themeRow(), read: themeRow() },
+  dark: { unread: themeRow(), read: themeRow() },
+};
+
 export const DEFAULT_SETTINGS: Settings = {
   display: {
     theme: 'system',
@@ -53,6 +60,24 @@ export const DEFAULT_SETTINGS: Settings = {
     inboxMode: 'conversations',
     swipeLeft: 'archive',
     swipeRight: 'toggleRead',
+    previewHeight: 'content',
+    senderFormat: 'name',
+    boldWho: true,
+    textScale: { subject: 1, who: 1, preview: 1 },
+    accountTab: 'none',
+    sizePlace: 'none',
+    datePlace: 'line',
+    starPlace: 'icons',
+    chipsPlace: 'auto',
+    attachmentPlace: 'line',
+    priorityPlace: 'date',
+    showMessageCount: true,
+    showUnreadCount: true,
+    colorSource: 'conversation',
+    cornerMarker: 'none',
+    rowColors: THEME_ROW_COLORS,
+    presetId: 'courrier',
+    presets: [],
   },
   heat: {
     recencyWeight: 0.4,

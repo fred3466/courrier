@@ -144,7 +144,9 @@ export function createSmtpTransport(endpoint: ServerEndpoint, cred: Credentials,
     tls: { rejectUnauthorized: !endpoint.allowInvalidCert },
     connectionTimeout: timeoutMs,
     greetingTimeout: timeoutMs,
-    socketTimeout: 60_000,
+    // Un serveur qui analyse les pièces jointes peut tarder à répondre après avoir tout reçu (RFC 5321 : 10 min).
+    // Renoncer plus tôt ferait croire à un échec, et envoyer deux fois.
+    socketTimeout: 10 * 60_000,
     disableFileAccess: true,
     disableUrlAccess: true,
   });

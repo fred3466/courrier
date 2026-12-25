@@ -4,7 +4,7 @@ import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
 import Database from 'better-sqlite3';
-import { DEFAULT_SETTINGS } from '@courrier/shared';
+import { BUILTIN_PRESETS, DEFAULT_SETTINGS } from '@courrier/shared';
 import { SecretBox } from '../src/auth/crypto';
 import { openDatabase } from '../src/db/index';
 import { testConfig, TestServer } from './helpers';
@@ -72,6 +72,20 @@ describe('réglages, erreurs, interface, temps réel', () => {
     const next = await s.ok('PATCH', '/settings', { display: { density: 'compact' } });
     expect(next.display).toMatchObject({ density: 'compact', theme: 'system' });
     expect((await s.call('PATCH', '/settings', { heat: { recencyWeight: 3 } })).status).toBe(400);
+  });
+
+  it('enregistre, valide et supprime la présentation des listes', async () => {
+    s = await TestServer.start();
+    const look = BUILTIN_PRESETS[1]!.look;
+    const presets = [{ id: 'p1', name: 'La mienne', look }];
+    await s.ok('PATCH', '/settings', { display: { ...look, presetId: 'p1', presets } });
+    expect((await s.ok('GET', '/settings')).display).toMatchObject({ presetId: 'p1', presets, accountTab: 'addressFolder' });
+    const back = await s.ok('PATCH', '/settings', { display: { presets: [], rowColors: { dark: { unread: { subject: null } } } } });
+    expect(back.display.presets).toEqual([]);
+    expect(back.display.rowColors.dark.unread).toEqual({ ...look.rowColors.dark.unread, subject: null });
+    for (const bad of [{ lineOrder: ['subject'] }, { rowColors: { dark: { read: { subject: 'red' } } } }, { textScale: { who: 9 } }, { accountTab: 'x' }, { presets: [{ id: 'a', name: '', look }] }]) {
+      expect((await s.call('PATCH', '/settings', { display: bad })).status).toBe(400);
+    }
   });
 
   it('répond toujours au format ApiErrorBody', async () => {

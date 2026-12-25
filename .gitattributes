@@ -1,0 +1,4 @@
+# Mêmes fins de ligne partout : un extrait Windows en CRLF ferait échouer la comparaison du schéma, entre autres.
+* text=auto eol=lf
+*.png binary
+*.woff2 binary

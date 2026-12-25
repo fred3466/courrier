@@ -20,7 +20,8 @@ import { MailListView } from './views/MailListView';
 import { InteropView } from './views/InteropView';
 import { NotificationsView } from './views/NotificationsView';
 import { RuleEditorView, RulesView } from './views/RulesView';
-import { SettingsDisplay, SettingsHeat, SettingsView } from './views/SettingsView';
+import { SettingsDisplay } from './views/DisplayView';
+import { SettingsHeat, SettingsView } from './views/SettingsView';
 
 const TABS: Array<{ id: Tab; icon: IconName; label: string }> = [
   { id: 'inbox', icon: 'inbox', label: 'Réception' },

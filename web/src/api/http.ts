@@ -331,6 +331,10 @@ export class HttpClient implements ApiClient {
   applyRule(id: Id): Promise<{ matched: number }> {
     return this.send('POST', `/rules/${enc(id)}/apply`);
   }
+  reorderRules(ids: Id[]): Promise<void> {
+    return this.send('POST', '/rules/reorder', { ids });
+  }
+
   suggestRule(messageId: Id): Promise<RuleInput> {
     return this.send('POST', '/rules/suggest', { messageId });
   }

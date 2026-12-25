@@ -184,9 +184,9 @@ export interface DraftAttachmentRow {
 export const MESSAGE_LIST_COLUMNS = `m.id, m.account_id, m.folder_id, m.uid, m.conversation_id, m.conversation_locked, m.message_id,
   m.in_reply_to, m.refs_json, m.subject, m.norm_subject, m.from_name, m.from_addr, m.to_json, m.cc_json, m.bcc_json, m.reply_to_json,
   m.date, m.size, m.seen, m.flagged, m.answered, m.draft, m.direction, m.snippet, m.has_attachments, m.attachments_json,
-  m.body_fetched, m.parts_json, m.preview_done, m.gm_msgid, m.gm_thrid, m.created_at, f.role AS folder_role`;
+  m.body_fetched, m.parts_json, m.preview_done, m.gm_msgid, m.gm_thrid, m.created_at, f.role AS folder_role, f.name AS folder_name`;
 
-export type MessageListRow = Omit<MessageWithRole, 'body_text' | 'body_html'>;
+export type MessageListRow = Omit<MessageWithRole, 'body_text' | 'body_html'> & { folder_name: string };
 
 export function fromOf(row: Pick<MessageRow, 'from_name' | 'from_addr'>): Address {
   return row.from_name ? { name: row.from_name, address: row.from_addr } : { address: row.from_addr };
@@ -209,6 +209,8 @@ export function toMessageSummary(row: MessageListRow, labelIds: Id[] = []): Mess
     hasAttachments: !!row.has_attachments,
     direction: row.direction,
     labelIds,
+    ...(row.size > 0 ? { size: row.size } : {}),
+    folderName: row.folder_name,
   };
 }
 

@@ -124,6 +124,8 @@ export interface ApiClient {
   applyRule(id: Id): Promise<{ matched: number }>;
   /** Règle préremplie à partir d'un message (interlocuteurs + variante du sujet). */
   suggestRule(messageId: Id): Promise<RuleInput>;
+  /** Nouvel ordre d'application ; les règles non citées suivent, dans leur ordre actuel. */
+  reorderRules?(ids: Id[]): Promise<void>;
 
   // Réglages
   getSettings(): Promise<Settings>;

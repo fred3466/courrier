@@ -23,17 +23,17 @@ const MONTHS = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet'
 const WEEKDAYS_SHORT = ['dim.', 'lun.', 'mar.', 'mer.', 'jeu.', 'ven.', 'sam.'];
 const WEEKDAYS = ['dimanche', 'lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi'];
 
-/** Date courte pour les listes, relative (« 12 min », « hier », « lun. ») ou absolue (« 23/12 »). */
-export function formatListDate(isoDate: string, mode: 'relative' | 'absolute', now: number): string {
+/** Date courte pour les listes : relative (« 12 min », « hier »), absolue (« 24 déc. », l'heure aujourd'hui) ou absolue avec heure (« 24 déc. 16:03 »). */
+export function formatListDate(isoDate: string, mode: 'relative' | 'absolute' | 'absoluteTime', now: number): string {
   const t = Date.parse(isoDate);
   if (Number.isNaN(t)) return '';
   const d = new Date(t);
   const today = startOfDay(now);
   const sameYear = d.getFullYear() === new Date(now).getFullYear();
-  if (mode === 'absolute') {
-    if (t >= today) return formatTime(t);
-    const base = `${two(d.getDate())}/${two(d.getMonth() + 1)}`;
-    return sameYear ? base : `${base}/${two(d.getFullYear() % 100)}`;
+  if (mode !== 'relative') {
+    if (mode === 'absolute' && t >= today) return formatTime(t);
+    const day = sameYear ? `${d.getDate()} ${MONTHS_SHORT[d.getMonth()] ?? ''}` : `${two(d.getDate())}/${two(d.getMonth() + 1)}/${two(d.getFullYear() % 100)}`;
+    return mode === 'absoluteTime' ? `${day} ${formatTime(t)}` : day;
   }
   const diff = now - t;
   if (diff < 60_000) return "à l'instant";

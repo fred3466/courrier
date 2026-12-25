@@ -23,7 +23,7 @@ describe('détection des paramètres', () => {
     const r = await discoverAccount('moi@mondomaine.fr', net({ resolveMx: async () => (first ? mx : [...mx].reverse()) }));
     expect(r).toMatchObject({ providerId: 'mailo', source: 'mx', username: 'moi@mondomaine.fr' });
     expect(r.alternatives?.some((a) => a.imap.host === 'pve.mondomaine.fr' && a.imap.port === 993)).toBe(true);
-    expect(r.warnings?.join(' ')).toMatch(/plusieurs serveurs/);
+    expect(r.warnings?.join(' ')).toMatch(/plusieurs serveurs.*une fois par serveur/);
   });
 
   it('domaine personnel chez Google : hérite du préréglage', async () => {

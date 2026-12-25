@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import type { FastifyRequest } from 'fastify';
 import type { Db } from '../db/index';
 import { deleteMeta, getMeta, setMeta } from '../db/index';
-import { invalid, rateLimited, unauthorized } from '../errors';
+import { forbidden, invalid, rateLimited, unauthorized } from '../errors';
 import { hashPassword, sha256Hex, verifyPassword } from './crypto';
 
 export const SESSION_COOKIE = 'courrier_sid';
@@ -64,6 +64,13 @@ export class AuthService {
     setMeta(this.db, 'password_hash', await hashPassword(pw));
   }
 
+  /** Premier mot de passe : ne remplace jamais un mot de passe défini entre-temps par une autre requête. */
+  async setup(password: unknown): Promise<void> {
+    const hash = await hashPassword(this.validatePassword(password));
+    if (this.isSetup()) throw forbidden("Le mot de passe d'accès est déjà défini.");
+    setMeta(this.db, 'password_hash', hash);
+  }
+
   /** Impose le mot de passe fourni par l'environnement (COURRIER_PASSWORD). */
   async enforcePassword(password: string): Promise<void> {
     const stored = getMeta(this.db, 'password_hash');
@@ -109,12 +116,12 @@ export class AuthService {
     }
     const stored = getMeta(this.db, 'password_hash');
     if (!stored) throw invalid("Aucun mot de passe d'accès n'est encore défini.");
+    // Compté d'avance : des essais lancés tous ensemble passeraient sinon avant le premier échec.
+    this.recordFailure(clientKey);
     const ok = typeof password === 'string' && password.length <= 512 && (await verifyPassword(password, stored));
-    if (!ok) {
-      this.recordFailure(clientKey);
-      throw unauthorized('Mot de passe incorrect.');
-    }
+    if (!ok) throw unauthorized('Mot de passe incorrect.');
     this.failures.delete(clientKey);
+    this.globalFailures.count = Math.max(0, this.globalFailures.count - 1);
   }
 
   createSession(userAgent?: string): string {

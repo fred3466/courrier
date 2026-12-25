@@ -48,6 +48,8 @@ export function assignRoles(folders: RemoteFolder[]): Map<string, FolderRole> {
       if (roles.has(f.path) || !f.selectable || !f.specialUse) continue;
       if ((f.specialUseSource !== 'name') !== fromServer) continue;
       const role = BY_FLAG[f.specialUse.toLowerCase()];
+      // Gmail archive dans « Tous les messages » : un libellé nommé « Archives » n'y est qu'un libellé.
+      if (role === 'archive' && !fromServer && taken.has('all')) continue;
       if (role) give(f.path, role);
     }
   }
@@ -57,6 +59,7 @@ export function assignRoles(folders: RemoteFolder[]): Map<string, FolderRole> {
     if (roles.has(f.path) || !f.selectable) continue;
     const name = foldText(f.name);
     for (const [role, names] of Object.entries(BY_NAME) as Array<[FolderRole, string[]]>) {
+      if (role === 'archive' && taken.has('all')) continue;
       if (!taken.has(role) && names.includes(name)) {
         give(f.path, role);
         break;

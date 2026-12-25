@@ -12,6 +12,8 @@ declare module 'fastify' {
 }
 
 const PUBLIC_ROUTES = new Set(['GET /api/v1/auth/status', 'POST /api/v1/auth/setup', 'POST /api/v1/auth/login']);
+/** Corps accepté sans authentification : un mot de passe, rien de plus. */
+const PUBLIC_BODY_LIMIT = 8 * 1024;
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
 /**
@@ -89,15 +91,15 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: AppContext): void 
     };
   });
 
-  app.post('/api/v1/auth/setup', async (request, reply) => {
+  app.post('/api/v1/auth/setup', { bodyLimit: PUBLIC_BODY_LIMIT }, async (request, reply) => {
     if (ctx.auth.isSetup()) throw forbidden("Le mot de passe d'accès est déjà défini.");
     const body = (request.body ?? {}) as { password?: unknown };
-    await ctx.auth.setPassword(body.password);
+    await ctx.auth.setup(body.password);
     setSessionCookie(request, reply, ctx, ctx.auth.createSession(request.headers['user-agent']));
     return reply.code(204).send();
   });
 
-  app.post('/api/v1/auth/login', async (request, reply) => {
+  app.post('/api/v1/auth/login', { bodyLimit: PUBLIC_BODY_LIMIT }, async (request, reply) => {
     const body = (request.body ?? {}) as { password?: unknown };
     if (typeof body.password !== 'string') throw invalid('Mot de passe manquant.');
     await ctx.auth.login(body.password, clientKey(request));

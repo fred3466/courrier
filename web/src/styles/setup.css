@@ -700,6 +700,10 @@ button.line:hover,
 
 /* ───────────── Règles ───────────── */
 
+.rules-arrange {
+  margin: 0 16px 10px;
+}
+
 .rule-row {
   display: flex;
   align-items: center;

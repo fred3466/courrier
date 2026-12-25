@@ -154,11 +154,16 @@ try {
   await tapText('.bottom-nav button', 'Réglages');
   await tapText('.settings-menu button', 'Affichage');
   await pause(400);
+  await tapText('.opt-title', 'Thème, densité');
   await tapText('.segmented button', 'Compacte');
+  await tapText('.opt-title', 'Aperçu du contenu');
   await tapText('.segmented button', 'Aucune');
-  await tapText('.segmented button', 'Fond');
-  await tapText('.switch-row', 'Avatars');
+  await tapText('.opt-title', 'Couleur de repère');
+  await tapText('.choice-chips button', 'Fond');
   await tapText('.switch-row', 'Barre de chaleur');
+  await tapText('.opt-title', 'Interlocuteurs');
+  await tapText('.switch-row', 'Avatars');
+  await tapText('.opt-title', 'Tri et regroupement');
   await tapText('.switch-row', 'Intertitres');
   await tapText('.topbar .icon-btn', 'Retour');
   await tapText('.bottom-nav button', 'Réception');
